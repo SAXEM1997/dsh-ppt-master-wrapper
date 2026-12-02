@@ -8,7 +8,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises';
-import { existsSync, lstatSync, realpathSync } from 'node:fs';
+import { existsSync, lstatSync, readFileSync, realpathSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -215,16 +215,96 @@ test('isSameOrInside: Windows separators and casing are normalised before the pr
 
   assert.equal(isSameOrInside(local, local, 'win32'), true);
   assert.equal(isSameOrInside(local.toUpperCase(), local, 'win32'), true, '大小写不敏感');
-  assert.equal(isSameOrInside(local, local, 'win32'), true);
   assert.equal(isSameOrInside(child, local, 'win32'), true, '子目录');
   assert.equal(isSameOrInside(local, child, 'win32'), false);
   assert.equal(isSameOrInside(parent, local, 'win32'), false);
   assert.equal(isSameOrInside(local, parent, 'win32'), true, '父目录');
   assert.equal(isSameOrInside(`${local}\\`, local, 'win32'), true, '尾分隔符');
+  assert.equal(isSameOrInside('C:\\pkg\\x', 'C:\\', 'win32'), true, '盘根也是祖先');
 
   // 段感知：同前缀但不是子目录。
   assert.equal(isSameOrInside('/a/locality', '/a/local'), false);
   assert.equal(isSameOrInside('/a/local/mine', '/a/local'), true);
+  // 根容器：归一化后仍是 `/`，前缀不得拼成 `//`（否则任何绝对路径都不再算祖先，
+  // `localPath: '/'` 会把个人模板库链到根目录）。
+  assert.equal(isSameOrInside('/x/skills/ppt-master', '/'), true);
+  assert.equal(isSameOrInside('/', '/x'), false);
+});
+
+test('syncTemplates: localPath "/" is an ancestor of the skill ⇒ disabled, no link', async (t) => {
+  const root = await makeRoot(t);
+  const skillDir = await makeSkillDir(root);
+  const packagedLocal = localPathOf(skillDir);
+
+  const result = syncTemplates({ templates: { localPath: '/' }, skillDir });
+
+  assert.equal(result.state, 'disabled');
+  assert.equal(result.action, 'none');
+  assert.equal(existsSync(packagedLocal), false, '关闭时不得创建链接');
+});
+
+test('syncTemplates: `..` cannot walk the target back into the skill tree', async (t) => {
+  const root = await makeRoot(t);
+  const skillDir = await makeSkillDir(root);
+  const packagedLocal = localPathOf(skillDir);
+  // 词法上从包外另一条分支进入（不以 skillDir 开头），`resolve` 折叠后落在
+  // templates/ 里——`join()` 会就地归一，故必须用字符串拼接保留字面 `..`。
+  const sneaky = `${root}/outside/../skills/ppt-master/templates/mine`;
+
+  const result = syncTemplates({ templates: { localPath: sneaky }, skillDir });
+
+  assert.equal(result.state, 'disabled', '折叠后落在 skill 目录内应判关闭');
+  // 报出来的生效路径是折叠后的：`info` 展示与告警去重键都用它。
+  assert.equal(result.effective, join(skillDir, 'templates', 'mine'));
+  assert.equal(existsSync(packagedLocal), false);
+  assert.equal(existsSync(join(skillDir, 'templates', 'mine')), false, '不得在 vendor 树里建目标');
+});
+
+test('syncTemplates: a symlinked alias of the skill tree is refused', async (t) => {
+  const root = await makeRoot(t);
+  const skillDir = await makeSkillDir(root);
+  const alias = join(root, 'alias');
+  await symlink(skillDir, alias, 'dir');
+
+  const result = syncTemplates({ templates: { localPath: join(alias, 'templates', 'mine') }, skillDir });
+
+  assert.equal(result.state, 'disabled', '别名解析后落在 skill 目录内应判关闭');
+  assert.equal(existsSync(localPathOf(skillDir)), false);
+  assert.equal(existsSync(join(skillDir, 'templates', 'mine')), false, '不得经别名写进 vendor 树');
+});
+
+test('syncTemplates: a failed link creation leaves the placeholder in place', async (t) => {
+  const root = await makeRoot(t);
+  const skillDir = await makeSkillDir(root);
+  const packagedLocal = localPathOf(skillDir);
+  await mkdir(packagedLocal); // 上游建的空占位目录
+  // 暂存名被一个非空目录占住：清不掉、也建不了链接，正是“建链接失败”的形态。
+  const staged = `${packagedLocal}.ppt-master-wrapper-tmp`;
+  await mkdir(join(staged, 'junk'), { recursive: true });
+  await writeFile(join(staged, 'junk', 'x'), 'x');
+
+  const result = syncTemplates({ templates: { localPath: join(root, 'library') }, skillDir });
+
+  assert.equal(result.state, 'degraded');
+  assert.equal(result.reason, 'fs-error');
+  assert.equal(existsSync(packagedLocal), true, '失败时占位目录不得被删掉');
+  assert.equal(lstatSync(packagedLocal).isSymbolicLink(), false, '占位目录仍是真目录');
+});
+
+test('syncTemplates: a foreign file on the staging name is never deleted', async (t) => {
+  const root = await makeRoot(t);
+  const skillDir = await makeSkillDir(root);
+  const packagedLocal = localPathOf(skillDir);
+  await mkdir(packagedLocal); // 上游建的空占位目录
+  const staged = `${packagedLocal}.ppt-master-wrapper-tmp`;
+  await writeFile(staged, 'not ours\n');
+
+  const result = syncTemplates({ templates: { localPath: join(root, 'library') }, skillDir });
+
+  assert.equal(result.state, 'degraded');
+  assert.equal(result.reason, 'fs-error');
+  assert.equal(readFileSync(staged, 'utf8'), 'not ours\n', '同名普通文件不是我们的暂存项，不得删除');
+  assert.equal(lstatSync(packagedLocal).isSymbolicLink(), false, '失败时占位目录仍是真目录');
 });
 
 test('syncTemplates: a symlinked package root (pnpm isolated) ⇒ shared-store, zero writes', async (t) => {

@@ -849,9 +849,22 @@ export function stageSkills(upstreamRoot, stagingRoot) {
  */
 export const LOCAL_TEMPLATE_REL = 'templates/local';
 
+/**
+ * 个人模板库的暂存链接名（`templates/local` + 后缀）。
+ *
+ * 插件换链接时先建暂存链接再改名，两次系统调用之间崩溃会把它留在树里。本脚本不 import
+ * 插件代码（同步工具不依赖被同步的产物），故后缀在此重复一次——`tests/sync-classify`
+ * 有一致性断言，改 `lib/templates.js` 的 `STAGED_LINK_SUFFIX` 会被它拦住。
+ */
+export const LOCAL_TEMPLATE_STAGED_REL = `${LOCAL_TEMPLATE_REL}.ppt-master-wrapper-tmp`;
+
+/** `templates/` 一级条目里属于运行时数据的名字：个人模板库本身与它的暂存链接。 */
+const LOCAL_TEMPLATE_ENTRIES = new Set(['local', LOCAL_TEMPLATE_STAGED_REL.split('/').pop()]);
+
 /** 该相对路径是否属于个人模板库（运行时用户数据，不参与 vendor 面对比）。 */
 function isLocalTemplateRel(rel) {
-  return rel === LOCAL_TEMPLATE_REL || rel.startsWith(`${LOCAL_TEMPLATE_REL}/`);
+  if (rel === LOCAL_TEMPLATE_REL || rel.startsWith(`${LOCAL_TEMPLATE_REL}/`)) return true;
+  return rel === LOCAL_TEMPLATE_STAGED_REL || rel.startsWith(`${LOCAL_TEMPLATE_STAGED_REL}/`);
 }
 
 /**
@@ -1102,9 +1115,10 @@ export function classifyChanges(vendorSkillsRoot, stagingRoot, upstreamRoot, aux
     // ── 四个架构级目录的一级条目增删 ──
     for (const dirName of STRUCTURAL_DIRS) {
       // `templates/local/` 是用户注册的个人模板库——它在 vendor 侧出现、上游侧永不出现，
-      // 若不排除，每次同步都会被判成「templates/ 一级条目被删除」的 🔴 结构变化。
+      // 若不排除，每次同步都会被判成「templates/ 一级条目被删除」的 🔴 结构变化；它的暂存
+      // 链接（崩溃遗留）同理，否则一次崩溃会让下一次同步以退出码 2 误报结构变化。
       const before = firstLevelEntries(join(vendorDir, dirName))
-        .filter((entry) => !(dirName === 'templates' && entry === 'local'));
+        .filter((entry) => !(dirName === 'templates' && LOCAL_TEMPLATE_ENTRIES.has(entry)));
       const after = firstLevelEntries(join(stagedDir, dirName));
       const added = after.filter((entry) => !before.includes(entry));
       const removed = before.filter((entry) => !after.includes(entry));
