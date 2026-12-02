@@ -6,7 +6,8 @@ import { tmpdir } from 'node:os';
 import { fileURLToPath } from 'node:url';
 import { dirname, join } from 'node:path';
 
-import { name, inject, apply } from '../index.js';
+import { name, inject, apply, Config } from '../index.js';
+import { TEMPLATES_DEFAULTS } from '../lib/templates.js';
 import { createTools } from '../lib/tools.js';
 // 追加导出一律经**命名空间**访问（同 tests/venv.test.mjs 约定）：Task 5 的
 // `snapshotVenvConfig`/`assembleInjectionBag` 未落地时，本文件既有用例保持绿、
@@ -852,4 +853,33 @@ test('apply + templates: 包内已有非空真目录 → 不删、不搬、warn 
   } finally {
     await cleanup();
   }
+});
+
+test('apply + templates: 默认配置（仅缺省叶子）→ 链接就位且零新增日志', async () => {
+  const { root, cleanup } = await makePositiveRoot();
+  const home = await mkdtemp(join(tmpdir(), 'apply-home-'));
+  const previous = process.env.HOME;
+  process.env.HOME = home;
+  try {
+    await mkdir(join(root, 'ppt-master', 'templates'), { recursive: true });
+    const { ctx } = makeCtx();
+    // 空袋＝宿主按 schema 填默认值：默认路径在隔离 HOME 下展开，不碰真实家目录。
+    const warnings = captureWarn(() => apply(ctx, { skillRoots: [root], templates: {} }));
+
+    assert.deepEqual(warnings, [], `默认配置不得新增日志，实际：${warnings.join(' | ')}`);
+    const local = join(root, 'ppt-master', 'templates', 'local');
+    assert.equal(realpathSync(local), realpathSync(join(home, '.ppt-master', 'templates', 'local')));
+  } finally {
+    if (previous === undefined) delete process.env.HOME;
+    else process.env.HOME = previous;
+    await rm(home, { recursive: true, force: true });
+    await cleanup();
+  }
+});
+
+test('apply + templates: Config 默认值与 lib/templates.js 的默认字面量逐字一致', () => {
+  const leaf = Config({}).templates.localPath;
+  const value = typeof leaf?.get === 'function' ? leaf.get() : leaf;
+  assert.equal(value, TEMPLATES_DEFAULTS.localPath, 'schema 默认值与模块默认值同源');
+  assert.equal(value, '~/.ppt-master/templates/local');
 });

@@ -165,6 +165,36 @@ test('syncTemplates: a regular file in the link position is reported, not delete
   assert.equal(await readFile(local, 'utf8'), 'not a directory\n');
 });
 
+test('syncTemplates: shared-store outranks an invalid path (spec order)', async (t) => {
+  const root = await makeRoot(t);
+  const store = join(root, 'store', 'pkg');
+  await mkdir(join(store, 'skills', 'ppt-master', 'templates'), { recursive: true });
+  const linkedPackage = join(root, 'node_modules', 'wrapper');
+  await mkdir(join(root, 'node_modules'), { recursive: true });
+  await symlink(store, linkedPackage, 'dir');
+
+  const result = syncTemplates({
+    templates: { localPath: 'relative/lib' },
+    skillDir: join(linkedPackage, 'skills', 'ppt-master'),
+  });
+
+  assert.equal(result.state, 'shared-store', '共享 store 守卫先于路径校验');
+});
+
+test('syncTemplates: a path that overlaps the packaged local is "off", never a self-link', async (t) => {
+  const root = await makeRoot(t);
+  const skillDir = await makeSkillDir(root);
+  const packagedLocal = localPathOf(skillDir);
+  await mkdir(packagedLocal, { recursive: true });
+
+  for (const localPath of [packagedLocal, join(skillDir, 'templates'), join(packagedLocal, 'mine')]) {
+    const result = syncTemplates({ templates: { localPath }, skillDir });
+    assert.equal(result.state, 'disabled', `重叠路径应判关闭：${localPath}`);
+    assert.equal(result.action, 'none');
+    assert.equal(lstatSync(packagedLocal).isSymbolicLink(), false, '包内目录不得变成链接');
+  }
+});
+
 test('syncTemplates: a symlinked package root (pnpm isolated) ⇒ shared-store, zero writes', async (t) => {
   const root = await makeRoot(t);
   const store = join(root, 'store', 'pkg');
@@ -250,6 +280,30 @@ test('readTemplatesState: observes without writing, and distinguishes pending fr
   assert.equal(moved.state, 'pending', 'a link pointing elsewhere is pending, not linked');
 });
 
+test('readTemplatesState: shared-store outranks an invalid path, and overlap reads as disabled', async (t) => {
+  const root = await makeRoot(t);
+  const skillDir = await makeSkillDir(root);
+  const packagedLocal = localPathOf(skillDir);
+  assert.equal(
+    readTemplatesState({ templates: { localPath: packagedLocal }, skillDir }).state,
+    'disabled',
+    '填回包内＝关闭',
+  );
+
+  const store = join(root, 'store', 'pkg');
+  await mkdir(join(store, 'skills', 'ppt-master', 'templates'), { recursive: true });
+  const linkedPackage = join(root, 'node_modules', 'wrapper');
+  await mkdir(join(root, 'node_modules'), { recursive: true });
+  await symlink(store, linkedPackage, 'dir');
+  assert.equal(
+    readTemplatesState({
+      templates: { localPath: 'relative/lib' },
+      skillDir: join(linkedPackage, 'skills', 'ppt-master'),
+    }).state,
+    'shared-store',
+  );
+});
+
 test('readTemplatesState: a non-empty real directory reports degraded/not-empty', async (t) => {
   const root = await makeRoot(t);
   const skillDir = await makeSkillDir(root);
@@ -267,9 +321,17 @@ test('snapshotTemplatesConfig: de-references volatile leaves, defaults an absent
     localPath: '/abs/lib',
   });
   assert.deepEqual(snapshotTemplatesConfig({}), { localPath: TEMPLATES_DEFAULTS.localPath });
-  assert.equal(TEMPLATES_DEFAULTS.localPath, '~/.ppt-master/templates/local');
+});
+
+test('snapshotTemplatesConfig: a throwing leaf reports no usable value, not the default', () => {
+  const throwing = { get: () => { throw new Error('volatile ref is gone'); } };
+  assert.deepEqual(snapshotTemplatesConfig({ localPath: throwing }), { localPath: undefined });
 });
 
 test('templatesSkillDir: derives the packaged skill directory from a scan root', () => {
   assert.equal(templatesSkillDir('/pkg/skills'), join('/pkg/skills', 'ppt-master'));
+});
+
+test('readTemplatesState: a missing skillDir is disabled, never a throw', () => {
+  assert.equal(readTemplatesState({ templates: { localPath: '/abs/lib' } }).state, 'disabled');
 });

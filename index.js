@@ -436,11 +436,11 @@ export function apply(ctx, opts) {
   // 用户目录的链接。`opts.templates` 缺省（测试/嵌入形态）⇒ `unmanaged`、零写入——检出树
   // 里绝不留下链接（`prepack` 哨兵会拦发布）。装载期与 volatile 更新期共用 `syncTemplates`，
   // 故改路径保存后旧目录内容原地不动、链接当场重指。
-  let templatesSource = opts?.templates;
+  let templatesSource;
   try {
     templatesSource = opts?.templates;
   } catch {
-    templatesSource = undefined;
+    templatesSource = undefined; // 属性读取抛错＝未配置：不写盘、info 报 unmanaged
   }
   const templatesRoot = Array.isArray(bag.skillRoots) && bag.skillRoots.length > 0
     ? bag.skillRoots[0]

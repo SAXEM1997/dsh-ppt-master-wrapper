@@ -706,6 +706,8 @@ test('info.templates: 配置非法 → degraded/invalid-path，effective 为 nul
   const { root, remove } = makeRoot();
   try {
     makeSkill(root, 'ppt-master', 'ppt-master', '9.9.9');
+    // 上游目录在场：否则 `disabled`（判定序里先于路径校验）会先命中。
+    mkdirSync(join(root, 'ppt-master', 'templates'), { recursive: true });
     const tool = createTools({ skillRoots: [root], templates: { localPath: 'relative/lib' } })[INFO_INDEX];
     const info = await tool.execute({}, {});
 
