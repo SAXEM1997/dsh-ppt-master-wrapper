@@ -297,7 +297,7 @@ export const Config = z.object({
           + '插件装载时把包内 skills/ppt-master/templates/local 维护成指向该目录的目录链接，'
           + '故插件更新替换包目录后个人模板仍在。路径须为绝对路径或 ~ 前缀；'
           + '包内已有非空真目录时不动它（个人模板仍会随包更新丢失，需手动清空后重启）；'
-          + 'pnpm 共享 store 布局（包目录为软链）拒绝写入。',
+          + '插件包由安装器持有时拒绝写入（pnpm 的 node_modules/.pnpm 布局，或软链形式的包目录）。',
       )
       .volatile(),
   }).description('个人母版库外置：让 templates/local 跨插件更新保留；仅在插件装载时维护链接。'),
@@ -322,7 +322,8 @@ function invalidVenvWarning(venv, reason) {
 function templatesWarning(outcome, localDir) {
   const target = outcome.effective ?? String(outcome.configured);
   if (outcome.state === 'shared-store') {
-    return `${name}: 个人模板库未外置——包目录位于共享 store（软链），写入会影响其他项目；`
+    return `${name}: 个人模板库未外置——插件包位于安装器管理的 store`
+      + `（pnpm 的 node_modules/.pnpm，或软链形式的包目录），写入会被安装/升级覆盖；`
       + `请改用非共享布局安装（templates.localPath：${target}）`;
   }
   if (outcome.reason === 'invalid-path') {
@@ -438,7 +439,8 @@ export function apply(ctx, opts) {
         console.warn(templatesWarning(outcome, templatesLocalDir(templatesSkillDirPath)));
       }
     } catch {
-      // 读配置或写盘都没有可信结论：不告警（info 侧另有回落）
+      // 读配置、写盘、甚至告警文案构造都可能出错：apply 不能因此中断，也无可信
+      // 结论可报，故静默（`ppt_master_info` 的 templates 小节另有回落）。
     }
   };
   applyTemplates();
@@ -471,6 +473,7 @@ export function apply(ctx, opts) {
       // 个人母版库：改路径保存后当场重指（旧目录内容原地不动）。
       applyTemplates();
     });
+    // 同一订阅也重算 templates 链接（`applyTemplates` 在处理器开头无条件调用）。
     // 订阅装在根 ctx 上，插件卸载不会自动回收：与 scope 的 disposer 同样显式挂 effect。
     if (typeof ctx.effect === 'function') ctx.effect(() => off, `${name}: config watch`);
   }

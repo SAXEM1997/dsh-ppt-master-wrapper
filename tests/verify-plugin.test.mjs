@@ -523,6 +523,10 @@ test('isLocalTemplatePath: 两种分隔符都认（Windows 的 relative() 用反
     'templates/local/brands/mine/meta.json',
     'templates\\local',
     'templates\\local\\brands\\mine\\meta.json',
+    // 插件换链接的暂存项（崩溃可遗留）：属于运行时痕迹，不是上游内容。
+    'templates/local.ppt-master-wrapper-tmp',
+    'templates/local.ppt-master-wrapper-tmp/brands/mine/DESIGN.md',
+    'templates\\local.ppt-master-wrapper-tmp\\brands\\mine\\DESIGN.md',
   ]) {
     assert.equal(isLocalTemplatePath(rel), true, rel);
   }
@@ -531,6 +535,8 @@ test('isLocalTemplatePath: 两种分隔符都认（Windows 的 relative() 用反
     'templates/localized/x.json',
     'templates/extra.md',
     'scripts/templates/local/x.json',
+    'templates/local.ppt-master-wrapper-tmpX/x.json',
+    'templates/xtemplates/local.ppt-master-wrapper-tmp',
   ]) {
     assert.equal(isLocalTemplatePath(rel), false, rel);
   }

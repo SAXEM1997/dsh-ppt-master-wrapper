@@ -17,6 +17,8 @@ import { fileURLToPath } from 'node:url';
 
 import {
   checkMarketplaceVersion,
+  LOCAL_TEMPLATE_REL,
+  LOCAL_TEMPLATE_STAGED_REL,
   classifyChanges,
   installSkills,
   stageSkills,
@@ -1027,6 +1029,37 @@ test('classifyChanges: vendor 里的个人模板库不产生结构信号，也�
   } finally {
     rmSync(workspace.root, { recursive: true, force: true });
   }
+});
+
+test('classifyChanges: 个人模板库的暂存链接（崩溃遗留）同样不产生结构信号', () => {
+  const workspace = makeWorkspace();
+  try {
+    neutralize(workspace);
+    // 插件换链接时先建暂存链接再改名；两次系统调用之间崩溃会把它留在 vendor 树里。
+    mkdirSync(join(workspace.vendorSkills, 'ppt-master', 'templates', 'local.ppt-master-wrapper-tmp'), {
+      recursive: true,
+    });
+
+    const result = classifyChanges(
+      workspace.vendorSkills,
+      workspace.staging,
+      workspace.upstream,
+      workspace.auxStatePath,
+    );
+
+    assert.deepEqual(kindsOf(result.red), [], '暂存链接不得触发 🔴 结构变化（否则同步以退出码 2 误报）');
+    assert.equal(result.vendorDiff, false);
+    assert.equal(result.green, false);
+  } finally {
+    rmSync(workspace.root, { recursive: true, force: true });
+  }
+});
+
+test('LOCAL_TEMPLATE_STAGED_REL 与 lib/templates.js 的 STAGED_LINK_SUFFIX 保持同源', async () => {
+  // sync-upstream 不 import 插件代码（同步工具不依赖被同步的产物），后缀重复一次；
+  // 这条断言把「改一处忘另一处」变成红灯。
+  const { STAGED_LINK_SUFFIX } = await import('../lib/templates.js');
+  assert.equal(LOCAL_TEMPLATE_STAGED_REL, `${LOCAL_TEMPLATE_REL}${STAGED_LINK_SUFFIX}`);
 });
 
 test('installSkills: 遗留暂存与现场个人模板同时存在时按「缺什么补什么」合并，两边都不丢', () => {

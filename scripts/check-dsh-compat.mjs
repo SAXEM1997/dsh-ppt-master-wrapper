@@ -128,9 +128,10 @@ const SYNTHESIZED_SKILL_NAMES = Object.freeze(['ppt-master-env', 'ppt-create-tem
  * `{uid, refs}`（**顶层无属性对象**），refs 共 **15** 项 = 6 volatile + 9 非 volatile：
  * - 6 volatile：venv 的 `enabled` boolean 叶、`path` string 叶、`oldPathPolicy`
  *   union，scope 的 `mode` union、`workspaceIds` array，templates 的 `localPath`
- *   string 叶——后三个在引用图里是带 `list` 的**容器节点**形态，动态遍历按
- *   `meta.volatile === true` 将它们计入 volatile 侧（与下方 VOLATILE_LEAF_COUNT=6
- *   的字段级口径一致）；
+ *   string 叶——其中 `oldPathPolicy` / `mode` / `workspaceIds` 三个在引用图里是带
+ *   `list` 的**容器节点**形态（`localPath` 与 `enabled` / `path` 同为普通叶），动态
+ *   遍历按 `meta.volatile === true` 将它们计入 volatile 侧（与下方
+ *   VOLATILE_LEAF_COUNT=6 的字段级口径一致）；
  * - 9 非 volatile：root/venv/scope/templates 四个 object 容器 + `oldPathPolicy`/`mode`
  *   两 union 的共 4 个 const 子叶 + `workspaceIds` 的 1 个 string 元素叶——
  *   即「非 volatile **叶**」恰 5 个（实跑 note 同口径报告）。

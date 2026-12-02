@@ -52,6 +52,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 
 import { apply } from '../index.js';
 import { listSkillDirs, parseFrontmatter } from '../lib/skill-provider.js';
+import { STAGED_LINK_SUFFIX } from '../lib/templates.js';
 
 // ─── 常量 ────────────────────────────────────────────────────────
 
@@ -368,6 +369,9 @@ function compareByteOrder(left, right) {
  */
 const LOCAL_TEMPLATE_PREFIX = 'templates/local/';
 
+/** 个人模板库的暂存链接（插件在两条系统调用之间临时创建，崩溃可遗留）。 */
+const STAGED_TEMPLATE_PREFIX = `templates/local${STAGED_LINK_SUFFIX}`;
+
 /**
  * 该相对路径是否属于个人模板库（运行时数据，不参与 vendor 逐字节比对）。
  *
@@ -377,7 +381,10 @@ const LOCAL_TEMPLATE_PREFIX = 'templates/local/';
  */
 export function isLocalTemplatePath(rel) {
   const normalized = String(rel).split('\\').join('/');
-  return normalized === 'templates/local' || normalized.startsWith(LOCAL_TEMPLATE_PREFIX);
+  if (normalized === 'templates/local' || normalized.startsWith(LOCAL_TEMPLATE_PREFIX)) return true;
+  // 插件换链接时先建暂存链接再改名，两次系统调用之间崩溃会把它留在树里。它是我们
+  // 自己的运行时痕迹，不是上游内容——判成「仅存在于被验树」会让同步后的校验假红。
+  return normalized === STAGED_TEMPLATE_PREFIX || normalized.startsWith(`${STAGED_TEMPLATE_PREFIX}/`);
 }
 
 function compareSkillPair(skillDir, skillName, upstreamDir, problems) {
