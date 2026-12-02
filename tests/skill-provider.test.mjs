@@ -466,6 +466,7 @@ const packagedSkillsRoot = join(dirname(fileURLToPath(import.meta.url)), '..', '
 const packagedSkillDir = join(packagedSkillsRoot, 'ppt-master');
 const ENTRY_SKILL_NAME = 'ppt-master-env';
 const CREATE_TEMPLATE_SKILL_NAME = 'ppt-create-template';
+const SYNTHESIZED_SKILL_NAMES = [ENTRY_SKILL_NAME, CREATE_TEMPLATE_SKILL_NAME];
 
 /** 生产根形态：参数缺省（无显式 roots）+ opts.venv——决策A 下唯一追加入口技能的形态。 */
 const productionProvider = (venv) => createSkillProvider(undefined, { venv });
@@ -722,9 +723,15 @@ test('入口 skill: 不落盘——创建/list/get 前后包内 skills/ 树逐�
     const candidate = candidates.find((entry) => entry.name === ENTRY_SKILL_NAME);
     const definition = await provider.get(candidate);
     assert.ok(definition.content.includes(`\`${join(dir, 'bin', 'python3')}\``));
+    // 第二个合成入口（#94）同样必须来自内存：读回它的定义，随后逐项比对树。
+    const templateCandidate = candidates.find((entry) => entry.name === CREATE_TEMPLATE_SKILL_NAME);
+    const templateDefinition = await provider.get(templateCandidate);
+    assert.ok(templateDefinition.content.includes('workflows/create-template.md'));
   } finally {
     await cleanup();
   }
-  assert.deepEqual(treeListing(packagedSkillsRoot), before, '入口技能为内存合成，不得新增任何文件');
-  assert.ok(!existsSync(join(packagedSkillsRoot, ENTRY_SKILL_NAME)), '入口技能目录绝不出现在磁盘上');
+  assert.deepEqual(treeListing(packagedSkillsRoot), before, '两个合成入口都不落盘：包内 skills/ 树逐项不变');
+  for (const name of SYNTHESIZED_SKILL_NAMES) {
+    assert.ok(!existsSync(join(packagedSkillsRoot, name)), `${name} 目录绝不出现在磁盘上`);
+  }
 });
