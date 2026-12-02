@@ -117,20 +117,21 @@ const PACKAGED_SKILLS_ROOT = fileURLToPath(new URL('../skills/', import.meta.url
  * `ppt-create-template` 是个人母版/模板制作入口（issue #94）。
  */
 const SYNTHESIZED_SKILL_NAMES = Object.freeze(['ppt-master-env', 'ppt-create-template']);
-const ENTRY_SKILL_NAME = SYNTHESIZED_SKILL_NAMES[0];
 
 // ─── §7.7 六项设计成立性前置检查的判据锚（Task 10 + Task 4）───────
 
 /**
- * ① 的遍历口径锚：Config **五**叶子 volatile（venv 三 + scope 两），**且**必须另有 ≥1 个非 volatile 叶。
+ * ① 的遍历口径锚：Config **六**叶子 volatile（venv 三 + scope 两 + templates 一），
+ * **且**必须另有 ≥1 个非 volatile 叶。
  *
- * 本机宿主实测（以实跑 `Config.toJSON()` 为准，2026-10-18 复核）：引用图为
- * `{uid, refs}`（**顶层无属性对象**），refs 共 **13** 项 = 5 volatile + 8 非 volatile：
- * - 5 volatile：venv 的 `enabled` boolean 叶、`path` string 叶、`oldPathPolicy`
- *   union，scope 的 `mode` union、`workspaceIds` array——后三个在引用图里是带
- *   `list` 的**容器节点**形态，动态遍历按 `meta.volatile === true` 将它们计入
- *   volatile 侧（与下方 VOLATILE_LEAF_COUNT=5 的字段级口径一致）；
- * - 8 非 volatile：root/venv/scope 三个 object 容器 + `oldPathPolicy`/`mode`
+ * 本机宿主实测（以实跑 `Config.toJSON()` 为准，2026-12-02 复核）：引用图为
+ * `{uid, refs}`（**顶层无属性对象**），refs 共 **15** 项 = 6 volatile + 9 非 volatile：
+ * - 6 volatile：venv 的 `enabled` boolean 叶、`path` string 叶、`oldPathPolicy`
+ *   union，scope 的 `mode` union、`workspaceIds` array，templates 的 `localPath`
+ *   string 叶——后三个在引用图里是带 `list` 的**容器节点**形态，动态遍历按
+ *   `meta.volatile === true` 将它们计入 volatile 侧（与下方 VOLATILE_LEAF_COUNT=6
+ *   的字段级口径一致）；
+ * - 9 非 volatile：root/venv/scope/templates 四个 object 容器 + `oldPathPolicy`/`mode`
  *   两 union 的共 4 个 const 子叶 + `workspaceIds` 的 1 个 string 元素叶——
  *   即「非 volatile **叶**」恰 5 个（实跑 note 同口径报告）。
  * 只数 volatile 而不要求非 volatile 叶在场，会让替身/真实包"把所有叶都标 volatile"
@@ -1061,7 +1062,7 @@ export async function runCompatCheck(options = {}) {
         if (volatileRefs.length !== VOLATILE_LEAF_COUNT) {
           problems.push(
             `§7.7① Config volatile 声明异常: toJSON() refs 内 volatile 叶 ${volatileRefs.length} ≠ ${VOLATILE_LEAF_COUNT}`
-              + '（五字段 venv.enabled/path/oldPathPolicy + scope.mode/workspaceIds 须逐个 .volatile()）',
+              + '（六字段 venv.enabled/path/oldPathPolicy + scope.mode/workspaceIds + templates.localPath 须逐个 .volatile()）',
           );
         } else if (nonVolatileLeaves.length === 0) {
           problems.push(

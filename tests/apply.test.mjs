@@ -836,6 +836,29 @@ test('apply + templates: loader/volatile-update 改 localPath → 链接当场�
   }
 });
 
+test('apply + templates: 无效路径改成另一个无效路径 → 再告警一次（去重键含 configured）', async () => {
+  const { root, cleanup } = await makePositiveRoot();
+  try {
+    await mkdir(join(root, 'ppt-master', 'templates'), { recursive: true });
+    const { state, bag } = makeTemplatesBag('relative/one');
+    const { ctx, emit } = makeLiveCtx();
+
+    const first = captureWarn(() => apply(ctx, { skillRoots: [root], templates: bag }));
+    assert.equal(first.length, 1, `首次装载应告警一次，实际：${first.join(' | ')}`);
+    assert.match(first[0], /relative\/one/);
+
+    state.localPath = 'relative/two';
+    const second = captureWarn(() => emit('loader/volatile-update'));
+    assert.equal(second.length, 1, '换了一个无效值应再报一次（文案里的当前值变了）');
+    assert.match(second[0], /relative\/two/);
+
+    const third = captureWarn(() => emit('loader/volatile-update'));
+    assert.deepEqual(third, [], '同一状态重复触发不得刷屏');
+  } finally {
+    await cleanup();
+  }
+});
+
 test('apply + templates: 包内已有非空真目录 → 不删、不搬、warn 一次', async () => {
   const { root, cleanup } = await makePositiveRoot();
   try {
@@ -877,9 +900,11 @@ test('apply + templates: 默认配置（仅缺省叶子）→ 链接就位且零
   }
 });
 
-test('apply + templates: Config 默认值与 lib/templates.js 的默认字面量逐字一致', () => {
+test('apply + templates: Config 默认值就是文档写定的那个字面量', () => {
   const leaf = Config({}).templates.localPath;
   const value = typeof leaf?.get === 'function' ? leaf.get() : leaf;
-  assert.equal(value, TEMPLATES_DEFAULTS.localPath, 'schema 默认值与模块默认值同源');
+  // schema 直接读 `TEMPLATES_DEFAULTS.localPath`，故这条断言钉的是**字面量本身**
+  // （改常量会同时改 schema，但改错字面量会被这里抓住）。
   assert.equal(value, '~/.ppt-master/templates/local');
+  assert.equal(TEMPLATES_DEFAULTS.localPath, value);
 });

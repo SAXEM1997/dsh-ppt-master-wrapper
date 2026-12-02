@@ -24,7 +24,13 @@ import { mountToolScope, assertWhenCapable } from './lib/scope-host.js';
 import { createSkillProvider, parseFrontmatter } from './lib/skill-provider.js';
 import { createTools } from './lib/tools.js';
 import { assembleInjectionBag, effectiveInterpreter, snapshotVenvConfig } from './lib/venv.js';
-import { snapshotTemplatesConfig, syncTemplates, templatesSkillDir } from './lib/templates.js';
+import {
+  TEMPLATES_DEFAULTS,
+  snapshotTemplatesConfig,
+  syncTemplates,
+  templatesLocalDir,
+  templatesSkillDir,
+} from './lib/templates.js';
 
 export const name = 'dsh-ppt-master-wrapper';
 
@@ -285,7 +291,7 @@ export const Config = z.object({
   templates: z.object({
     localPath: z
       .string()
-      .default('~/.ppt-master/templates/local')
+      .default(TEMPLATES_DEFAULTS.localPath)
       .description(
         '个人母版库路径（templates/local）：~ 于使用处按 DSH 宿主进程 HOME 展开；'
           + '插件装载时把包内 skills/ppt-master/templates/local 维护成指向该目录的目录链接，'
@@ -400,6 +406,43 @@ export function apply(ctx, opts) {
     // 保持装配期快照
   }
 
+  // 个人母版库外置（issue #94）：把包内 `skills/ppt-master/templates/local` 维护成指向
+  // 用户目录的链接。`opts.templates` 缺省（测试/嵌入形态）⇒ `unmanaged`、零写入——检出树
+  // 里绝不留下链接（`prepack` 哨兵会拦发布）。装载期与 volatile 更新期共用 `syncTemplates`，
+  // 故改路径保存后旧目录内容原地不动、链接当场重指。
+  let templatesSource;
+  try {
+    templatesSource = opts?.templates;
+  } catch {
+    templatesSource = undefined; // 属性读取抛错＝未配置：不写盘、info 报 unmanaged
+  }
+  const templatesRoot = Array.isArray(bag.skillRoots) && bag.skillRoots.length > 0
+    ? bag.skillRoots[0]
+    : PACKAGED_SKILLS_ROOT;
+  const templatesSkillDirPath = templatesSkillDir(templatesRoot);
+  let lastTemplatesKey = null;
+  // 整个函数体都在 try 里：装载期与 `loader/volatile-update` 共用它，任何意外都不该
+  // 中断 apply（装载期抛错＝插件不装载）或冒泡进宿主的 emit 循环。
+  const applyTemplates = () => {
+    try {
+      const outcome = syncTemplates({
+        templates: snapshotTemplatesConfig(templatesSource),
+        skillDir: templatesSkillDirPath,
+      });
+      // `configured` 也在键里：把无效路径改成另一个无效路径时，告警文案里的当前值变了，
+      // 应当再报一次（只按 state/reason 去重会让第二次编辑静默）。
+      const key = [outcome.state, outcome.reason ?? '', outcome.effective ?? '', outcome.configured ?? ''].join(':');
+      if (key === lastTemplatesKey) return;
+      lastTemplatesKey = key;
+      if (outcome.state === 'degraded' || outcome.state === 'shared-store') {
+        console.warn(templatesWarning(outcome, templatesLocalDir(templatesSkillDirPath)));
+      }
+    } catch {
+      // 读配置或写盘都没有可信结论：不告警（info 侧另有回落）
+    }
+  };
+  applyTemplates();
+
   // 降级视图（spec §6 配置无效行）：与消费方**同一次** `effectiveInterpreter` 求值取
   // `invalidReason` 供 warn——本 Task 不替消费方判定 `state`、不另立判定路径。
   // `invalid × disabled`（enabled:false + 相对路径）的 invalidReason 沿用
@@ -429,39 +472,8 @@ export function apply(ctx, opts) {
       applyTemplates();
     });
     // 订阅装在根 ctx 上，插件卸载不会自动回收：与 scope 的 disposer 同样显式挂 effect。
-    if (typeof ctx.effect === 'function') ctx.effect(() => off, `${name}: venv config watch`);
+    if (typeof ctx.effect === 'function') ctx.effect(() => off, `${name}: config watch`);
   }
-
-  // 个人母版库外置（issue #94）：把包内 `skills/ppt-master/templates/local` 维护成指向
-  // 用户目录的链接。`opts.templates` 缺省（测试/嵌入形态）⇒ `unmanaged`、零写入——检出树
-  // 里绝不留下链接（`prepack` 哨兵会拦发布）。装载期与 volatile 更新期共用 `syncTemplates`，
-  // 故改路径保存后旧目录内容原地不动、链接当场重指。
-  let templatesSource;
-  try {
-    templatesSource = opts?.templates;
-  } catch {
-    templatesSource = undefined; // 属性读取抛错＝未配置：不写盘、info 报 unmanaged
-  }
-  const templatesRoot = Array.isArray(bag.skillRoots) && bag.skillRoots.length > 0
-    ? bag.skillRoots[0]
-    : PACKAGED_SKILLS_ROOT;
-  const templatesDir = templatesSkillDir(templatesRoot);
-  let lastTemplatesKey = null;
-  const applyTemplates = () => {
-    let outcome;
-    try {
-      outcome = syncTemplates({ templates: snapshotTemplatesConfig(templatesSource), skillDir: templatesDir });
-    } catch {
-      return; // 读配置失败没有可信结论：不告警（info 侧另有回落）
-    }
-    const key = `${outcome.state}:${outcome.reason ?? ''}:${outcome.effective ?? ''}`;
-    if (key === lastTemplatesKey) return;
-    lastTemplatesKey = key;
-    if (outcome.state === 'degraded' || outcome.state === 'shared-store') {
-      console.warn(templatesWarning(outcome, join(templatesDir, 'templates', 'local')));
-    }
-  };
-  applyTemplates();
 
   // The registry takes a factory, matching the upstream reference shape. The second
   // argument is the venv subset of the injection bag (方案甲：roots 保持首参数组；

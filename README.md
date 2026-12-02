@@ -120,7 +120,7 @@ GUI 侧边栏 **插件页 → 已安装 → `dsh-ppt-master-wrapper`** → 包�
 - **容器建议**：把 `venv.path` 显式配置到持久卷（如 `/dsh-home/.ppt-master/venv`）——venv 内符号链接指向容器内绝对路径，跨镜像重建是否可用依赖镜像不变。
 - **损坏恢复**：删除重建（`rm -rf <venv.path>` 后重跑 `setup_deps`）；半成品（缺 `bin/pip3`）同样删除重建，系统缺 ensurepip 时先装 `python3-venv`。
 - **删除安全**：自动删除只碰**带所有权标记**且满足安全条件的旧 venv；`enabled=false` 不删除任何东西；**不要往 venv 目录里放用户数据**。两类孤儿目录（无标记 / 有标记无登记）均需手动 `rm -rf`。
-- **配置热更新**：三个工具每轮现读 `venv.*`，卡片保存即生效（无需重启）；合成入口技能 `ppt-master-env` 的正文是**注册期快照**，改了 `venv.*` 后它仍显示旧的路由指引——以其脚注指向的 `ppt_master_info` / `ppt_master_check_env` 输出为准（重启 DSH 可让正文也刷新）。
+- **配置热更新**：三个工具每轮现读 `venv.*`，卡片保存即生效（无需重启）；两个合成入口技能（`ppt-master-env` / `ppt-create-template`）的正文是**注册期快照**，改了 `venv.*` 后它仍显示旧的路由指引——以其脚注指向的 `ppt_master_info` / `ppt_master_check_env` 输出为准（重启 DSH 可让正文也刷新）。
 - 完整判定条件与实现细节见 [AGENTS.md](AGENTS.md) §6。
 
 ### 个人母版库（`templates/local`）
@@ -134,9 +134,9 @@ GUI 侧边栏 **插件页 → 已安装 → `dsh-ppt-master-wrapper`** → 包�
 - **时机**：只在插件装载（`apply`）与配置热更新时维护；改路径保存后链接当场重指，**旧目录内容原地不动**。
 - **升级不丢**：`dsh plugin add` 替换包目录后，下次装载会把链接重新建好，个人模板仍在。
 - **只清占位物**：包内是空目录时才删除并建链接；**非空真目录一律不动**（不删、不搬），此时 `ppt_master_info` 报 `degraded (not-empty)`，告警提示先备份再清空——否则个人模板仍会随包更新丢失。
-- **关闭方式**：把 `templates.localPath` 填回包内 `skills/ppt-master/templates/local`（或其父/子目录）即判 `disabled`、零写入——不会产生指向自身的链接。
+- **关闭方式**：把 `templates.localPath` 指回 `skills/ppt-master/` 之内或它的父目录（如 `skills/ppt-master/templates/local`、`skills/ppt-master/templates/brands`）即判 `disabled`、零写入——既不会产生指向自身的链接，也不会让个人模板写进 vendor 树。
 - **共享 store 拒绝**：pnpm isolated 布局下包目录是软链，写入会影响所有项目，故报 `shared-store` 并**零写入**；请改用非共享布局安装。
-- **状态可查**：`ppt_master_info` 的 `templates:` 行给出 `linked` / `pending` / `degraded (原因)` / `disabled` / `shared-store` / `unmanaged`，探测本身不写盘。
+- **状态可查**：`ppt_master_info` 的 `templates:` 行给出 `linked` / `pending` / `degraded (原因)` / `disabled` / `shared-store`，探测本身不写盘（`unmanaged` 只出现在未经宿主装载的嵌入形态）。
 - 本插件**不**搬运、合并或删除任何个人模板文件；`templates.localPath` 指向哪，哪就是唯一真相源。
 
 ### 工具可见范围（全局 / 指定工作区）
@@ -177,7 +177,7 @@ GUI 侧边栏 **插件页 → 已安装 → `dsh-ppt-master-wrapper`** → 包�
 
 **哪些改动需要重启**：
 
-- 卡片保存配置——**不需要**（volatile 快路径；工具侧立即生效，含 `venv.*`）。合成入口技能 `ppt-master-env` 的**正文**是注册期快照，保存后不会自己改写——正文自带脚注，实时状态以 `ppt_master_info` / `ppt_master_check_env` 为准；
+- 卡片保存配置——**不需要**（volatile 快路径；工具侧立即生效，含 `venv.*` 与 `templates.localPath`）。两个合成入口技能（`ppt-master-env` / `ppt-create-template`）的**正文**是注册期快照，保存后不会自己改写——正文自带脚注，实时状态以 `ppt_master_info` / `ppt_master_check_env` 为准；
 - 只改 `lib/client.js`——**不需要**（宿主 stat 轮询热更新，约 500ms）；
 - 改 `package.json` 的 `dsh.client` / `exports["./client"]` 声明面、或手工编辑 profile patch——**需要**。
 
@@ -244,7 +244,7 @@ node --test tests/*.test.mjs          # 全套测试（本机真实 SDK 环境 7
 node scripts/verify-plugin.mjs --upstream .upstream/refs/tags/<ref>@<sha>   # 完整性校验（需缓存目录）
 ```
 
-无宿主 SDK 的机器（含 CI）：`node tests/helpers/stub-sdk.mjs .ci-stub` 建默认 stub 树，以 `DSH_NODE_MODULES=$PWD/.ci-stub/node_modules` 跑前两条（预期 766/764/2 skip，skip 为显式声明）；机制与红灯形态见 [AGENTS.md](AGENTS.md) §4，CI 见 `.github/workflows/ci.yml`。
+无宿主 SDK 的机器（含 CI）：`node tests/helpers/stub-sdk.mjs .ci-stub` 建默认 stub 树，以 `DSH_NODE_MODULES=$PWD/.ci-stub/node_modules` 跑前两条（预期 771/769/2 skip，skip 为显式声明）；机制与红灯形态见 [AGENTS.md](AGENTS.md) §4，CI 见 `.github/workflows/ci.yml`。
 
 ## 版本历史
 
@@ -273,7 +273,7 @@ node scripts/verify-plugin.mjs --upstream .upstream/refs/tags/<ref>@<sha>   # �
 | `v6.10.0-r1` | 系统解释器链路补全（**运行时行为有变**）：`check_env` 在 `python3` 缺失时回退 `python`（先取达标的候选，低于 3.10 的只作最后兜底），payload 新增顶层 `pythonCommand`，渲染写明实际命中的命令；`setup_deps` 系统模式按 `pip3` → 解析出的解释器 `-m pip` → `pip` 解析安装器，且 `pip3` 只在未报 Python 2、自报 minor 与 `check_env`/guard 所用解释器一致时采用。个人模板库链路补齐：同步时暂存还原（遗留暂存先归位、与现场并存时合并）、`verify-plugin` 第⑥项面内豁免、`prepack` 哨兵拦截个人模板进包体（`.npmignore` 实测无效）。README 补充 Windows 沙箱宿主下预览服务 `--daemon` 不可用的替代用法。测试 715 → 733 |
 | `v6.10.0-r2` | 发版流程改为 tag 驱动（**无运行时行为变更**）：推 `v<version>` tag 触发 `.github/workflows/release.yml`，依次执行门禁（tag 与 manifest、`docs/releases/` notes、README/AGENTS 版本行、`lib/client.js` 的 `PLUGIN_VERSION`、附注 tag 且指向 main、vendor 文件数、stub 树全套、`npm pack`）→ `npm whoami` 预检 → `npm publish --provenance --tag latest`（版本已存在则跳过）→ 本地打包与 registry 产物逐文件比对（#90；r2 发布当时为 shasum 比对）→ `gh release create --notes-file --verify-tag`；`publish.yml` 保留为 2FA 兜底（同样需要可用的 `NPM_TOKEN`，且不跑 notes、记账与测试）。dry-run 支持 `source_ref`，可在 main 上预演门禁与打包（tag 相关与发布路径不覆盖）。本版另修正初版流水线里同义反复的 shasum 校验（改为逐文件比对），并补 vendor 完整性、附注 tag/on-main 与 `PLUGIN_VERSION` 三项门禁。 |
 | `v6.10.0-r3` | 发布流水线三处修正（**无运行时行为变更**）：产物校验改为解包逐文件比对；发布探测加 `--prefer-online`，补跑不再重放 E404 缓存；`on main` 门禁改为比较检出的 tag 提交（此前 dispatch 补跑恒过）。同时订正 README/AGENTS/notes 与冻结产物不一致的表述。 |
-| `v6.10.1-r1` | 个人母版库外置（#94，**运行时行为有变**）：`templates.localPath` 新配置叶（volatile），装载期把包内 `skills/ppt-master/templates/local` 维护成指向用户目录的链接，插件更新后个人模板仍在；改路径保存即重指、旧目录原地不动；非空真目录不删不搬（`degraded/not-empty`），pnpm 共享 store 布局零写入拒绝（`shared-store`）。新增内存合成技能 `ppt-create-template`（路由到上游 `workflows/create-template.md`，不重述规则）。`ppt_master_info` 增 `templates` 小节与 `templates:` 行；卡片增路径字段。`lib/venv.js` 抽出 `expandHomePath()` 供 `venv.path` 与 `templates.localPath` 共用。测试 733 → 766 |
+| `v6.10.1-r1` | 个人母版库外置（#94，**运行时行为有变**）：`templates.localPath` 新配置叶（volatile），装载期把包内 `skills/ppt-master/templates/local` 维护成指向用户目录的链接，插件更新后个人模板仍在；改路径保存即重指、旧目录原地不动；非空真目录不删不搬（`degraded/not-empty`）；把路径指回 `skills/ppt-master/` 即判关闭（`disabled`），pnpm isolated 布局零写入拒绝（`shared-store`）。新增内存合成技能 `ppt-create-template`（路由到上游 `workflows/create-template.md`，不重述规则）。`ppt_master_info` 增 `templates` 小节与 `templates:` 行；卡片增路径字段。`lib/venv.js` 抽出 `expandHomePath()` 供 `venv.path` 与 `templates.localPath` 共用。测试 733 → 771 |
 | `v6.10.1` | 上游同步（规则①）：vendor v6.10.1 逐字节（refs/tags/v6.10.1@ecc52633e52b010b42cc74264500d5b8aadf170b），`lib/client.js` 两常量与 `package.json.version` 联动为 `6.10.1`；包装层 `v6.10.0-r1..r3` 三次修订按规则①归零。结构变化 **0 项**；`requirements.txt` 逐字未变 ⇒ venv 无需重建。上游要点：并发 source 导入加锁；Windows 预览服务 breakaway 回退只在 `ERROR_ACCESS_DENIED` 时降级并提示改用前台托管（回应 #357）；Pixabay key 日志脱敏；skill-only ZIP 排除开发测试。测试仍 733（CI 等价 733/731）。 |
 
 > 版本规则：`base` 镜像上游 release，包装层修订追加 `-rN`。逐项明细见 [AGENTS.md](AGENTS.md) §5。
