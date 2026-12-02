@@ -253,10 +253,14 @@ jobs:
           NAME="dsh-ppt-master-wrapper"
           VERSION="${{ steps.v.outputs.version }}"
           LOCAL="${{ steps.pack.outputs.file }}"
-          for attempt in $(seq 1 20); do
+          # npm 的发布后处理可能比"几分钟"更久（v6.10.1-r1 实测 ~13 分钟才可下载），
+          # 窗口给到 40×30s = 20 分钟；超时前把最后一次 npm 的错误打出来，别只留一句
+          # "not downloadable yet"。
+          LAST=""
+          for attempt in $(seq 1 40); do
             rm -rf "$RUNNER_TEMP/registry" "$RUNNER_TEMP/reg-x" "$RUNNER_TEMP/local-x"
             mkdir -p "$RUNNER_TEMP/registry" "$RUNNER_TEMP/reg-x" "$RUNNER_TEMP/local-x"
-            if npm pack "$NAME@$VERSION" --prefer-online --pack-destination "$RUNNER_TEMP/registry" >/dev/null 2>&1; then
+            if LAST=$(npm pack "$NAME@$VERSION" --prefer-online --pack-destination "$RUNNER_TEMP/registry" 2>&1); then
               tar -xzf "$RUNNER_TEMP/registry/$NAME-$VERSION.tgz" -C "$RUNNER_TEMP/reg-x"
               tar -xzf "$LOCAL" -C "$RUNNER_TEMP/local-x"
               if ! diff -r "$RUNNER_TEMP/local-x/package" "$RUNNER_TEMP/reg-x/package"; then
@@ -271,6 +275,7 @@ jobs:
             sleep 30
           done
           echo "::error::$NAME@$VERSION never became downloadable"
+          printf '%s\n' "$LAST"
           exit 1
 
       - name: Create the GitHub Release (idempotent)
