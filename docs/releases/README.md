@@ -9,6 +9,7 @@
 
 1. `## 总结` / `## Summary`：一段话，专业、严谨，说清「改了什么、影响谁、要不要升」。
 2. `## 变更` / `## Changes`：**每个 PR 一行**，只写结论；机制细节、根因、实测数据归 issue 与 PR。
+   行首引用的是**合并那个 PR 的编号**（`gh pr view <n>` 能打开），不是追踪 issue 的编号——`v6.10.1` 的 notes 误写成 issue `#95`（PR 是 `#96`），因已随 tag 冻结而保留，此后按本条填写。
 
 细则与正反例见 [`docs/agents/maintainer-ops.md`](../agents/maintainer-ops.md) §5。
 

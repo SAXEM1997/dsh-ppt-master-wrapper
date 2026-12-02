@@ -171,6 +171,21 @@ jobs:
           node tests/helpers/stub-sdk.mjs .ci-stub
           DSH_NODE_MODULES="$PWD/.ci-stub/node_modules" node --test tests/*.test.mjs
 
+      # 红线：skills/ 只能包含被跟踪的 vendor 文件。测试或工具若在这里留下产物
+      # （例如在 skills/ 里跑过 python 生成的 __pycache__，它被 .gitignore 忽略、
+      # 因而 git status 看不见），这些文件会随包发出去；而 verify-plugin 的字节
+      # 比对需要上游树，不在 CI 里跑。这里用「索引 vs 磁盘」把它堵在发布前。
+      - name: Vendor tree has no untracked files
+        run: |
+          set -euo pipefail
+          git ls-files -z skills/ | sort -z > "$RUNNER_TEMP/vendor-tracked.txt"
+          find skills -type f -print0 | sort -z > "$RUNNER_TEMP/vendor-on-disk.txt"
+          if ! diff -u "$RUNNER_TEMP/vendor-tracked.txt" "$RUNNER_TEMP/vendor-on-disk.txt"; then
+            echo "::error::skills/ contains files that are not tracked; the vendor surface must stay byte-identical"
+            exit 1
+          fi
+          echo "vendor tree matches the index ($(git ls-files skills/ | wc -l) files)"
+
       # `prepack`（check-pack）也在这里跑：个人模板库若在仓库里，打包阶段直接失败。
       - name: Pack gate
         run: npm pack --dry-run >/dev/null
