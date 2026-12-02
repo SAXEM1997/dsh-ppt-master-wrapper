@@ -14,6 +14,7 @@ import { join } from 'node:path';
 
 import {
   TEMPLATES_DEFAULTS,
+  isSameOrInside,
   readTemplatesState,
   snapshotTemplatesConfig,
   syncTemplates,
@@ -150,6 +151,7 @@ test('syncTemplates: a non-empty real directory is never deleted ⇒ degraded/no
   assert.equal(result.reason, 'not-empty');
   assert.equal(result.action, 'none');
   assert.equal(await readFile(join(local, 'brands', 'mine', 'DESIGN.md'), 'utf8'), 'mine\n');
+  assert.equal(existsSync(target), false, '提前返回：目标目录都不得创建（否则就不是零写入）');
 });
 
 test('syncTemplates: a regular file in the link position is reported, not deleted', async (t) => {
@@ -163,6 +165,7 @@ test('syncTemplates: a regular file in the link position is reported, not delete
   assert.equal(result.state, 'degraded');
   assert.equal(result.reason, 'not-empty');
   assert.equal(await readFile(local, 'utf8'), 'not a directory\n');
+  assert.equal(existsSync(join(root, 'library')), false, '占位文件在位时不得创建目标目录');
 });
 
 test('syncTemplates: shared-store outranks an invalid path (spec order)', async (t) => {
@@ -187,12 +190,41 @@ test('syncTemplates: a path that overlaps the packaged local is "off", never a s
   const packagedLocal = localPathOf(skillDir);
   await mkdir(packagedLocal, { recursive: true });
 
-  for (const localPath of [packagedLocal, join(skillDir, 'templates'), join(packagedLocal, 'mine')]) {
+  const target = join(root, 'library');
+  const candidates = [
+    packagedLocal,
+    join(skillDir, 'templates'),
+    join(packagedLocal, 'mine'),
+    join(skillDir, 'templates', 'brands'), // 同级 vendor 目录：写进去会污染 vendor 树
+    skillDir,
+    root, // 包根及其祖先：链接会指向包含自己的目录
+  ];
+  for (const localPath of candidates) {
     const result = syncTemplates({ templates: { localPath }, skillDir });
-    assert.equal(result.state, 'disabled', `重叠路径应判关闭：${localPath}`);
+    assert.equal(result.state, 'disabled', `包内路径应判关闭：${localPath}`);
     assert.equal(result.action, 'none');
     assert.equal(lstatSync(packagedLocal).isSymbolicLink(), false, '包内目录不得变成链接');
+    assert.equal(existsSync(target), false, '关闭时不得创建目标目录');
   }
+});
+
+test('isSameOrInside: Windows separators and casing are normalised before the prefix test', () => {
+  const local = 'C:\\pkg\\skills\\ppt-master\\templates\\local';
+  const parent = 'C:\\pkg\\skills\\ppt-master\\templates';
+  const child = `${local}\\mine`;
+
+  assert.equal(isSameOrInside(local, local, 'win32'), true);
+  assert.equal(isSameOrInside(local.toUpperCase(), local, 'win32'), true, '大小写不敏感');
+  assert.equal(isSameOrInside(local, local, 'win32'), true);
+  assert.equal(isSameOrInside(child, local, 'win32'), true, '子目录');
+  assert.equal(isSameOrInside(local, child, 'win32'), false);
+  assert.equal(isSameOrInside(parent, local, 'win32'), false);
+  assert.equal(isSameOrInside(local, parent, 'win32'), true, '父目录');
+  assert.equal(isSameOrInside(`${local}\\`, local, 'win32'), true, '尾分隔符');
+
+  // 段感知：同前缀但不是子目录。
+  assert.equal(isSameOrInside('/a/locality', '/a/local'), false);
+  assert.equal(isSameOrInside('/a/local/mine', '/a/local'), true);
 });
 
 test('syncTemplates: a symlinked package root (pnpm isolated) ⇒ shared-store, zero writes', async (t) => {
@@ -211,6 +243,76 @@ test('syncTemplates: a symlinked package root (pnpm isolated) ⇒ shared-store, 
   assert.equal(result.action, 'none');
   assert.equal(existsSync(join(storeSkillDir, 'templates', 'local')), false);
   assert.equal(existsSync(join(root, 'library')), false);
+});
+
+test('syncTemplates: an installed pnpm layout (resolved into .pnpm) ⇒ shared-store', async (t) => {
+  // `import.meta.url` realpaths, so the packaged root of an installed plugin is the
+  // store copy — no ancestor is a link any more. The `.pnpm` segment is what remains.
+  const root = await makeRoot(t);
+  const skillDir = join(root, 'node_modules', '.pnpm', 'wrapper@6.10.1', 'node_modules', 'wrapper',
+    'skills', 'ppt-master');
+  await mkdir(join(skillDir, 'templates'), { recursive: true });
+  const target = join(root, 'library');
+
+  const result = syncTemplates({ templates: { localPath: target }, skillDir });
+
+  assert.equal(result.state, 'shared-store');
+  assert.equal(existsSync(localPathOf(skillDir)), false);
+  assert.equal(existsSync(target), false);
+});
+
+test('order: shared-store outranks a missing templates directory, and disabled outranks an invalid path', async (t) => {
+  const root = await makeRoot(t);
+
+  // 共享 store + 没有 templates/ 目录：store 守卫先答。
+  const storeSkill = join(root, 'node_modules', '.pnpm', 'w@1', 'node_modules', 'w', 'skills', 'ppt-master');
+  await mkdir(storeSkill, { recursive: true });
+  assert.equal(
+    syncTemplates({ templates: { localPath: 'relative/library' }, skillDir: storeSkill }).state,
+    'shared-store',
+  );
+
+  // 没有 templates/ 目录 + 无效路径：disabled 先答（否则会报 invalid-path）。
+  const bareSkill = join(root, 'skills', 'ppt-master');
+  await mkdir(bareSkill, { recursive: true });
+  assert.equal(
+    syncTemplates({ templates: { localPath: 'relative/library' }, skillDir: bareSkill }).state,
+    'disabled',
+  );
+  assert.equal(
+    readTemplatesState({ templates: { localPath: 'relative/library' }, skillDir: bareSkill }).state,
+    'disabled',
+  );
+});
+
+test('parity: both channels answer the negative branches identically', async (t) => {
+  const root = await makeRoot(t);
+  const skillDir = await makeSkillDir(root);
+  const local = localPathOf(skillDir);
+  const target = join(root, 'library');
+
+  // 每个场景只描述"现在的世界"，两通道必须给出同一个 state/reason——它们各自实现
+  // 判定序，这条用例是防止两边漂移的唯一守卫。
+  const scenarios = [
+    ['invalid path', { localPath: 'relative/library' }],
+    ['overlap', { localPath: join(skillDir, 'templates', 'brands') }],
+  ];
+  for (const [label, templates] of scenarios) {
+    const probed = readTemplatesState({ templates, skillDir });
+    const synced = syncTemplates({ templates, skillDir });
+    assert.equal(synced.state, probed.state, `${label}: state 不得分叉`);
+    assert.equal(synced.reason, probed.reason, `${label}: reason 不得分叉`);
+  }
+
+  // 非空真目录：两通道都报 not-empty。
+  await mkdir(join(local, 'mine'), { recursive: true });
+  await writeFile(join(local, 'mine', 'x.md'), 'x\n');
+  const probed = readTemplatesState({ templates: { localPath: target }, skillDir });
+  const synced = syncTemplates({ templates: { localPath: target }, skillDir });
+  assert.equal(probed.state, 'degraded');
+  assert.equal(probed.reason, 'not-empty');
+  assert.equal(synced.state, probed.state);
+  assert.equal(synced.reason, probed.reason);
 });
 
 test('syncTemplates: unusable target ⇒ degraded/fs-error, package dir untouched', async (t) => {
