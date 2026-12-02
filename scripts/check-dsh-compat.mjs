@@ -111,11 +111,13 @@ const BUNDLE_PATCH_FILE = join(PACKAGE_ROOT, 'cordis.patch.yml');
 const PACKAGED_SKILLS_ROOT = fileURLToPath(new URL('../skills/', import.meta.url));
 
 /**
- * 合成入口技能名（Task 6，spec §5.2）：内存合成、不落盘，宿主对候选的
- * `resourceBase` 条件透传而 provider 不捏造该字段，故第 4 步的 directory 判定按
- * **此名**豁免；其余候选（vendor）一律维持严格判定。
+ * 合成技能名集：内存合成、不落盘，宿主对候选的 `resourceBase` 条件透传而 provider
+ * 不捏造该字段，故第 4 步的 directory 判定按**这些名字**豁免；其余候选（vendor）
+ * 一律维持严格判定。`ppt-master-env` 是解释器路由入口（spec §5.2），
+ * `ppt-create-template` 是个人母版/模板制作入口（issue #94）。
  */
-const ENTRY_SKILL_NAME = 'ppt-master-env';
+const SYNTHESIZED_SKILL_NAMES = Object.freeze(['ppt-master-env', 'ppt-create-template']);
+const ENTRY_SKILL_NAME = SYNTHESIZED_SKILL_NAMES[0];
 
 // ─── §7.7 六项设计成立性前置检查的判据锚（Task 10 + Task 4）───────
 
@@ -136,10 +138,11 @@ const ENTRY_SKILL_NAME = 'ppt-master-env';
  */
 /**
  * volatile 叶的期望条数：`venv.{enabled,path,oldPathPolicy}` 三叶 + `scope.{mode,workspaceIds}`
- * 两叶（2026-10-18 工具可见范围特性新增）。少一个 ⇒ 宿主不出该字段的编辑面；多一个 ⇒ 说明
- * 有叶子被误标（volatile 会让宿主原地改引用而不重挂插件，语义必须逐叶确认）。
+ * 两叶（2026-10-18 工具可见范围特性）+ `templates.localPath` 一叶（issue #94 个人母版库）。
+ * 少一个 ⇒ 宿主不出该字段的编辑面；多一个 ⇒ 说明有叶子被误标（volatile 会让宿主原地改引用
+ * 而不重挂插件，语义必须逐叶确认）。
  */
-const VOLATILE_LEAF_COUNT = 5;
+const VOLATILE_LEAF_COUNT = 6;
 
 /** ②/⑤ 判据锚：vendor 主技能名（生产包内根读回的在场证据）。 */
 const VENDOR_PRIMARY_SKILL = 'ppt-master';
@@ -922,7 +925,7 @@ export async function runCompatCheck(options = {}) {
             || typeof definition.content !== 'string' || definition.content.trim() === ''
           ) {
             broken.push(summary.name);
-          } else if (summary.name !== ENTRY_SKILL_NAME && definition.resourceBase?.kind !== 'directory') {
+          } else if (!SYNTHESIZED_SKILL_NAMES.includes(summary.name) && definition.resourceBase?.kind !== 'directory') {
             // 判据钉死为**名字**：只有内存合成的入口技能（无文件、无 resourceBase）豁免；
             // 任何其他候选缺 directory resourceBase 仍是 problem（判定不弱化）。
             broken.push(`${summary.name}（resourceBase.kind 非 directory）`);
@@ -1115,9 +1118,9 @@ export async function runCompatCheck(options = {}) {
           problems.push(
             `§7.7② 显式 skillRoots 经第二参未生效: 读回 ${probeNames.join(', ') || '空'}（缺 ${VENDOR_PRIMARY_SKILL}）`,
           );
-        } else if (probeNames.includes(ENTRY_SKILL_NAME)) {
+        } else if (SYNTHESIZED_SKILL_NAMES.some((name) => probeNames.includes(name))) {
           problems.push(
-            `§7.7② 显式 skillRoots 不应追加合成入口技能 ${ENTRY_SKILL_NAME}（决策A：仅参数缺省时追加）`,
+            `§7.7② 显式 skillRoots 不应追加合成技能 ${SYNTHESIZED_SKILL_NAMES.join(' / ')}（决策A：仅参数缺省时追加）`,
           );
         } else {
           notes.push(
@@ -1146,22 +1149,31 @@ export async function runCompatCheck(options = {}) {
         }
         production = { names: summaries.map((summary) => summary.name), loaded };
       }
-      if (!production.names.includes(ENTRY_SKILL_NAME)) {
+      const missingSynthesized = SYNTHESIZED_SKILL_NAMES.filter((name) => !production.names.includes(name));
+      if (missingSynthesized.length > 0) {
         problems.push(
-          `§7.7⑤ 生产根形态读回不含入口技能 ${ENTRY_SKILL_NAME}`
+          `§7.7⑤ 生产根形态读回不含合成技能 ${missingSynthesized.join(' / ')}`
             + `（实际: ${production.names.join(', ') || '空'}）——合成入口未随 provider 挂载`,
         );
       } else {
-        const entry = production.loaded.get(ENTRY_SKILL_NAME);
-        if (
-          entry === undefined || entry === null
-          || typeof entry.content !== 'string' || entry.content.trim() === ''
-        ) {
-          problems.push(`§7.7⑤ 入口技能 ${ENTRY_SKILL_NAME} 经真实 SkillRegistry get() 读回失败或 content 为空`);
+        const unreadable = [];
+        for (const name of SYNTHESIZED_SKILL_NAMES) {
+          const entry = production.loaded.get(name);
+          if (
+            entry === undefined || entry === null
+            || typeof entry.content !== 'string' || entry.content.trim() === ''
+          ) {
+            unreadable.push(name);
+          }
+        }
+        if (unreadable.length > 0) {
+          problems.push(
+            `§7.7⑤ 合成技能 ${unreadable.join(' / ')} 经真实 SkillRegistry get() 读回失败或 content 为空`,
+          );
         } else {
           notes.push(
-            `§7.7⑤ 入口技能读回（生产根形态）: ${ENTRY_SKILL_NAME} 经真实 SkillRegistry 在场、可 get()、`
-              + `content 非空（${entry.content.length} 字符）`,
+            `§7.7⑤ 合成技能读回（生产根形态）: ${SYNTHESIZED_SKILL_NAMES.join(' / ')} 经真实 SkillRegistry`
+              + ' 在场、可 get()、content 非空',
           );
         }
       }

@@ -44,7 +44,7 @@ flowchart TB
     classDef host fill:#8c959f22,stroke:#8c959f,stroke-width:1.5px,rx:6,ry:6
 ```
 
-The skill surface is registered by `index.js` through `ctx.skills`: the vendored `ppt-master` skill plus an **in-memory, never-on-disk** entry skill `ppt-master-env` (interpreter routing entry). DSH injects the skill directory's absolute path via `resourceBase`, which the executing agent substitutes for upstream's `${SKILL_DIR}` convention — mechanically satisfying the hard rule in upstream's `SKILL.md`.
+The skill surface is registered by `index.js` through `ctx.skills`: the vendored `ppt-master` skill plus two **in-memory, never-on-disk** entry skills — `ppt-master-env` (interpreter routing entry) and `ppt-create-template` (personal template authoring entry, which only routes to upstream's `workflows/create-template.md`). DSH injects the skill directory's absolute path via `resourceBase`, which the executing agent substitutes for upstream's `${SKILL_DIR}` convention — mechanically satisfying the hard rule in upstream's `SKILL.md`.
 
 ## Installation
 
@@ -94,7 +94,7 @@ Option 4 — intranet mirror (optional, same source as GitHub): replace the URL 
 
 | Tool | Parameters | Behaviour |
 |---|---|---|
-| `ppt_master_info` | none | Plugin version, upstream version, absolute `SKILL_DIR`, upstream repo link. Read-only. |
+| `ppt_master_info` | none | Plugin version, upstream version, absolute `SKILL_DIR`, upstream repo link, and the personal template library state (one `templates:` line). Read-only; writes nothing. |
 | `ppt_master_check_env` | none | Environment check: Python readiness (`python3`, falling back to a qualifying `python` when missing or below 3.10, and naming the command that answered); runs `attribution_guard.py`; probes Python dependency state; hints whether `.env` exists. Read-only. |
 | `ppt_master_setup_deps` | `user?`, `breakSystemPackages?` | Idempotent `requirements.txt` install (system mode resolves the installer), re-runs the check afterwards. **The only tool with side effects**; venv creation/removal happens only here. |
 
@@ -102,11 +102,11 @@ All three tools are **venv-aware** (payloads carry a `venv` section; with `venv.
 
 ## Configuration
 
-The plugin declares a native cordis Config — two key groups, every leaf `.volatile()`. Saving through the **Plugins-page card** takes the host's volatile fast path and **takes effect without a restart** (all three tools re-read the configuration on every call, `venv.*` exactly like `scope.*`; the one exception is the synthesized entry skill `ppt-master-env`, whose body is a registration-time snapshot and whose own footnote points at the two live tools); hand-editing the profile `cordis.patch.yml` **requires restarting DSH**. The two channels are equivalent — whichever writes first wins.
+The plugin declares a native cordis Config — three key groups, every leaf `.volatile()`. Saving through the **Plugins-page card** takes the host's volatile fast path and **takes effect without a restart** (all three tools re-read the configuration on every call, `venv.*` exactly like `scope.*`; the exception is the bodies of the two synthesized entry skills (`ppt-master-env` / `ppt-create-template`), which are registration-time snapshots and whose own footnote points at the two live tools); hand-editing the profile `cordis.patch.yml` **requires restarting DSH**. The two channels are equivalent — whichever writes first wins.
 
 ### The Plugins-page card (preferred entry)
 
-GUI sidebar **Plugins → Installed → `dsh-ppt-master-wrapper`** → the card on the package detail page: three venv fields (`enabled` / `path` / `oldPathPolicy`), a "Tool visibility scope" section, and a version block — copy bilingual, following the interface language. In memory-mode sessions the card states explicitly that nothing will be written to the host configuration.
+GUI sidebar **Plugins → Installed → `dsh-ppt-master-wrapper`** → the card on the package detail page: three venv fields (`enabled` / `path` / `oldPathPolicy`), the personal template library path (`templates.localPath`), a "Tool visibility scope" section, and a version block — copy bilingual, following the interface language. In memory-mode sessions the card states explicitly that nothing will be written to the host configuration.
 
 ### venv isolation
 
@@ -123,6 +123,22 @@ GUI sidebar **Plugins → Installed → `dsh-ppt-master-wrapper`** → the card 
 - **Deletion safety**: automatic deletion only touches old venvs that carry an **ownership marker** and satisfy the safety conditions; `enabled=false` deletes nothing; **do not store user data inside the venv directory**. Both kinds of orphan directories (unmarked / marked-but-unregistered) need manual `rm -rf`.
 - **Configuration hot reload**: all three tools re-read `venv.*` on every call, so a card save applies immediately (no restart). The body of the synthesized entry skill `ppt-master-env` is a **registration-time snapshot** — after changing `venv.*` it still shows the old routing guidance; defer to `ppt_master_info` / `ppt_master_check_env`, which its footnote names (restarting DSH refreshes the body too).
 - Full decision criteria and implementation details: [AGENTS.md](AGENTS.md) §6.
+
+### Personal template library (`templates/local`)
+
+Upstream keeps user-authored templates in `skills/ppt-master/templates/local/<kind_dir>/` and promises they survive **repository** updates; a plugin update, however, replaces the whole install directory, so anything stored inside the package is lost. At load time this plugin maintains that directory as a **link to a directory you own**:
+
+| Key | Value | Default |
+|---|---|---|
+| `templates.localPath` | Library directory (absolute path or `~` prefix) | `~/.ppt-master/templates/local` |
+
+- **When**: only on plugin load (`apply`) and on configuration hot-reload; changing the path re-points the link immediately and leaves the old directory's contents untouched.
+- **Survives upgrades**: after `dsh plugin add` replaces the package, the next load recreates the link — your templates are still there.
+- **Placeholders only**: an *empty* directory inside the package is cleared and replaced by the link; a **non-empty real directory is never deleted or moved** — `ppt_master_info` reports `degraded (not-empty)` and the warning tells you to back up and empty it, otherwise those templates still follow package updates.
+- **Turning it off**: point `templates.localPath` back into the package's own `skills/ppt-master/templates/local` (or a parent/child of it) — the state is `disabled` with zero writes, never a link that resolves to itself.
+- **Shared stores are refused**: under pnpm's isolated layout the package directory is a link into a store shared by every project, so writing there would affect all of them — the state is `shared-store` and **nothing is written**; install with a non-shared layout instead.
+- **Observable**: the `templates:` line of `ppt_master_info` reports `linked` / `pending` / `degraded (reason)` / `disabled` / `shared-store` / `unmanaged`; the probe itself writes nothing.
+- This plugin never copies, merges or deletes template files: wherever `templates.localPath` points is the single source of truth.
 
 ### Tool visibility scope (global / selected workspaces)
 
@@ -229,7 +245,7 @@ node --test tests/*.test.mjs          # full suite (731/731 runnable with a real
 node scripts/verify-plugin.mjs --upstream .upstream/refs/tags/<ref>@<sha>   # integrity check (needs the cache dir)
 ```
 
-Machines without the host SDK (CI included): build the default stub tree with `node tests/helpers/stub-sdk.mjs .ci-stub`, then run the first two commands with `DSH_NODE_MODULES=$PWD/.ci-stub/node_modules` (expected: 733/731/2 skipped — skips are declared explicitly); mechanisms and red-light signatures in [AGENTS.md](AGENTS.md) §4, CI in `.github/workflows/ci.yml`.
+Machines without the host SDK (CI included): build the default stub tree with `node tests/helpers/stub-sdk.mjs .ci-stub`, then run the first two commands with `DSH_NODE_MODULES=$PWD/.ci-stub/node_modules` (expected: 766/764/2 skipped — skips are declared explicitly); mechanisms and red-light signatures in [AGENTS.md](AGENTS.md) §4, CI in `.github/workflows/ci.yml`.
 
 ## Version history
 
@@ -258,6 +274,7 @@ Machines without the host SDK (CI included): build the default stub tree with `n
 | `v6.10.0-r1` | System-interpreter chain completed (**runtime behaviour changed**): `check_env` falls back to `python` when `python3` is missing (a candidate meeting the 3.10 floor wins; an older Python 3 is only the last resort), the payload gains a top-level `pythonCommand`, and the rendered line names the command that was actually hit; `setup_deps` resolves its system installer as `pip3` → the resolved interpreter's `-m pip` → `pip`, and accepts `pip3` only when it does not name Python 2 and its self-reported minor matches the interpreter `check_env`/the guard will use. Personal-template chain completed: stash-and-restore across sync (leftover stashes restored first, merge when both exist), the ⑥ in-tree exemption in `verify-plugin`, and a `prepack` sentinel that blocks personal templates from the package (`.npmignore` proved ineffective). README documents the `--daemon` fallback on Windows sandbox hosts. Tests 715 → 733 |
 | `v6.10.0-r2` | Tag-driven release (**no runtime behaviour change**): pushing `v<version>` runs `.github/workflows/release.yml` — gates (tag vs manifest, `docs/releases/` notes, README/AGENTS version rows, `lib/client.js` `PLUGIN_VERSION`, annotated tag on `main`, vendor file count, full stub suite, `npm pack`) → `npm whoami` → `npm publish --provenance --tag latest` (skipped when the version exists) → local pack vs registry artifact, compared file by file (#90; sha1 at r2 release time) → `gh release create --notes-file --verify-tag`; `publish.yml` stays as the 2FA fallback (it also needs a working `NPM_TOKEN`, and skips notes, bookkeeping and tests). `dry-run` accepts `source_ref` to rehearse gates and packing on `main` (tag-specific and release paths are not covered). Also fixes the tautological shasum gate and adds the vendor-completeness, annotated-tag/on-`main` and `PLUGIN_VERSION` gates. |
 | `v6.10.0-r3` | Three fixes to the release pipeline (**no runtime behaviour change**): published contents are verified file by file; the publish probe uses `--prefer-online` so re-runs cannot replay the E404 cache; the on-`main` gate compares the checked-out tag commit (dispatch re-runs previously passed vacuously). Also aligns README/AGENTS/notes with the frozen r2 artifact. |
+| `v6.10.1-r1` | Personal template library externalized (#94, **runtime behaviour change**): new volatile config leaf `templates.localPath`; at load time the packaged `skills/ppt-master/templates/local` becomes a link to your directory, so personal templates survive plugin updates. Changing the path re-points the link immediately and leaves the old directory untouched; a non-empty real directory is never deleted or moved (`degraded/not-empty`); pnpm's shared-store layout is refused with zero writes (`shared-store`). New in-memory synthesized skill `ppt-create-template` (routes to upstream's `workflows/create-template.md`, restating none of its rules). `ppt_master_info` gains a `templates` section and a `templates:` line; the card gains the path field. `lib/venv.js` extracts `expandHomePath()`, shared by `venv.path` and `templates.localPath`. Tests 733 → 766 |
 | `v6.10.1` | Upstream sync (rule ①): vendor tree byte-identical to v6.10.1 (`refs/tags/v6.10.1@ecc52633…`); `lib/client.js` constants and `package.json.version` move to `6.10.1`; wrapper revisions `v6.10.0-r1..r3` reset to zero. **Zero structural changes**; `requirements.txt` unchanged ⇒ no venv rebuild. Upstream highlights: serialized concurrent source imports; the Windows preview-server breakaway fallback is narrowed to `ERROR_ACCESS_DENIED` and points callers at foreground hosting (response to #357); Pixabay keys redacted from logs; dev tests excluded from the skill-only ZIP. Tests remain 733 (733/731 in CI form). |
 
 > Versioning: the `base` mirrors upstream releases; wrapper revisions append `-rN`. Itemized details in [AGENTS.md](AGENTS.md) §5.
