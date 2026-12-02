@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { cp, mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
-import { existsSync } from 'node:fs';
+import { cp, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { existsSync, realpathSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { fileURLToPath } from 'node:url';
 import { dirname, join } from 'node:path';
@@ -272,8 +272,8 @@ test('apply: 省略 opts → 透传 undefined，由 provider 自取包内 skills
   const listed = await calls.providers[0]().list();
   assert.deepEqual(
     listed.map((candidate) => candidate.name),
-    ['ppt-master', 'ppt-master-env'],
-    '省略 opts 时扫描根确为包内 skills/（vendor 单 skill + 合成入口，字节序升序）',
+    ['ppt-create-template', 'ppt-master', 'ppt-master-env'],
+    '省略 opts 时扫描根确为包内 skills/（vendor 单 skill + 两个合成入口，字节序升序）',
   );
 });
 
@@ -706,6 +706,12 @@ function makeLiveCtx() {
 }
 
 /** 最小 volatile 引用袋：`.get()` 闭包读一个可变的当前值（模拟宿主原地换代）。 */
+/** `templates` 引用袋：与 `makeVenvBag` 同形，单叶 `localPath`。 */
+function makeTemplatesBag(initialPath) {
+  const state = { localPath: initialPath };
+  return { state, bag: { localPath: { get: () => state.localPath } } };
+}
+
 function makeVenvBag(initial) {
   const state = { ...initial };
   const leaf = (key) => ({ get: () => state[key] });
@@ -762,6 +768,87 @@ test('apply + R8: 配置改成非法路径 → 保存后立即 warn；同一原�
     assert.match(warnings[0], /venv\.path 无效/, '告警文案锁定');
     assert.match(warnings[0], /relative-path/, '带具体原因');
     assert.match(warnings[0], /relative\/venv/, '带当前值（用户据此修正）');
+  } finally {
+    await cleanup();
+  }
+});
+
+// ─── 个人母版库外置（issue #94）─────────────────────────────────
+
+test('apply + templates: 配置在场 → 在扫描根下建立链接；省略 → unmanaged 且零写入', async () => {
+  const { root, cleanup } = await makePositiveRoot();
+  try {
+    // 上游技能目录形状：`ppt-master/templates/` 在场（无 SKILL.md 的目录被 provider 跳过）。
+    await mkdir(join(root, 'ppt-master', 'templates'), { recursive: true });
+    const library = join(root, 'library');
+    const { ctx } = makeCtx();
+    apply(ctx, { skillRoots: [root], templates: { localPath: library } });
+    const local = join(root, 'ppt-master', 'templates', 'local');
+    assert.equal(existsSync(local), true, '装载期必须建立链接');
+    assert.equal(realpathSync(local), realpathSync(library), '链接指向配置目录');
+
+    // 省略 templates ⇒ unmanaged：检出树里不得留下任何链接（prepack 哨兵会拦发布）。
+    const bare = await makePositiveRoot();
+    try {
+      await mkdir(join(bare.root, 'ppt-master', 'templates'), { recursive: true });
+      const localBare = join(bare.root, 'ppt-master', 'templates', 'local');
+      const omitted = makeCtx();
+      apply(omitted.ctx, { skillRoots: [bare.root] });
+      assert.equal(existsSync(localBare), false, '未配置时零 fs 写');
+      const info = omitted.calls.tools.find((tool) => tool.name === 'ppt_master_info');
+      const payload = await info.execute({}, {});
+      assert.equal(payload.templates.state, 'unmanaged');
+    } finally {
+      await bare.cleanup();
+    }
+  } finally {
+    await cleanup();
+  }
+});
+
+test('apply + templates: loader/volatile-update 改 localPath → 链接当场重指，旧目录内容原地不动', async () => {
+  const { root, cleanup } = await makePositiveRoot();
+  try {
+    await mkdir(join(root, 'ppt-master', 'templates'), { recursive: true });
+    const first = join(root, 'library-a');
+    const second = join(root, 'library-b');
+    const { state, bag } = makeTemplatesBag(first);
+    const { ctx, calls, emit } = makeLiveCtx();
+    apply(ctx, { skillRoots: [root], templates: bag });
+
+    const local = join(root, 'ppt-master', 'templates', 'local');
+    assert.equal(realpathSync(local), realpathSync(first));
+    await writeFile(join(first, 'kept.md'), 'user content\n');
+
+    state.localPath = second;
+    emit('loader/volatile-update');
+
+    assert.equal(realpathSync(local), realpathSync(second), '换代后链接重指新目标');
+    assert.equal(existsSync(join(first, 'kept.md')), true, '旧目录内容原地不动');
+    const info = calls.tools.find((tool) => tool.name === 'ppt_master_info');
+    const payload = await info.execute({}, {});
+    assert.equal(payload.templates.state, 'linked');
+    assert.equal(payload.templates.effective, second);
+    assert.equal(calls.tools.length, 3, '工具未重注册（apply 未重跑）');
+  } finally {
+    await cleanup();
+  }
+});
+
+test('apply + templates: 包内已有非空真目录 → 不删、不搬、warn 一次', async () => {
+  const { root, cleanup } = await makePositiveRoot();
+  try {
+    const local = join(root, 'ppt-master', 'templates', 'local');
+    await mkdir(join(local, 'mine'), { recursive: true });
+    await writeFile(join(local, 'mine', 'DESIGN.md'), 'mine\n');
+    const { ctx } = makeCtx();
+    const warnings = captureWarn(() =>
+      apply(ctx, { skillRoots: [root], templates: { localPath: join(root, 'library') } }),
+    );
+
+    assert.equal(warnings.length, 1, `应恰有 1 条降级告警，实际：${warnings.join(' | ')}`);
+    assert.match(warnings[0], /非空目录/);
+    assert.equal(await readFile(join(local, 'mine', 'DESIGN.md'), 'utf8'), 'mine\n', '用户内容不得被删改');
   } finally {
     await cleanup();
   }

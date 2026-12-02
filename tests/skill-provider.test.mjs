@@ -465,6 +465,7 @@ test('provider: list()/get() 尊重 options.signal.throwIfAborted', async () => 
 const packagedSkillsRoot = join(dirname(fileURLToPath(import.meta.url)), '..', 'skills');
 const packagedSkillDir = join(packagedSkillsRoot, 'ppt-master');
 const ENTRY_SKILL_NAME = 'ppt-master-env';
+const CREATE_TEMPLATE_SKILL_NAME = 'ppt-create-template';
 
 /** 生产根形态：参数缺省（无显式 roots）+ opts.venv——决策A 下唯一追加入口技能的形态。 */
 const productionProvider = (venv) => createSkillProvider(undefined, { venv });
@@ -496,15 +497,22 @@ const entryContent = async (venv) => (await entryDefinition(venv))?.content ?? '
 /** 包内 skills/ 全量相对路径快照：任何新增写入（含新目录）都会改变该列表。 */
 const treeListing = (root) => readdirSync(root, { recursive: true }).sort();
 
-test('入口 skill: 决策A——参数缺省（生产包内根）列表 = vendor N + 1，字节序升序', async () => {
+test('入口 skill: 决策A——参数缺省（生产包内根）列表 = vendor N + 2，字节序升序', async () => {
   assert.ok(existsSync(join(packagedSkillDir, 'SKILL.md')), '前置：包内 skills/ppt-master 已随首灌落地');
   const vendorNames = (await createSkillProvider([packagedSkillsRoot]).list()).map((c) => c.name);
   const listed = await productionProvider(venvConfig('~/.ppt-master/venv', false)).list();
   const names = listed.map((candidate) => candidate.name);
 
-  assert.equal(names.length, vendorNames.length + 1, '生产根列表 = vendor N + 入口 1');
-  assert.deepEqual(names, [...vendorNames, ENTRY_SKILL_NAME].sort(), '入口候选按 name 字节序并入，无重复无遗漏');
-  assert.equal(names[0], 'ppt-master', "'ppt-master' 仍在首位（'ppt-master' < 'ppt-master-env'）");
+  assert.equal(names.length, vendorNames.length + 2, '生产根列表 = vendor N + 两个合成入口');
+  assert.deepEqual(
+    names,
+    [...vendorNames, ENTRY_SKILL_NAME, CREATE_TEMPLATE_SKILL_NAME].sort(),
+    '合成候选按 name 字节序并入，无重复无遗漏',
+  );
+  assert.ok(
+    names.indexOf('ppt-master') < names.indexOf(ENTRY_SKILL_NAME),
+    "'ppt-master' 仍先于 'ppt-master-env'（合成入口不挤到 vendor 主体前面）",
+  );
 });
 
 test('入口 skill: 决策A 反向——注入 fixture 根 → 列表不含入口技能', async () => {

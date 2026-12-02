@@ -1199,6 +1199,8 @@ function writableSnapshot(overrides = {}) {
 /** 开关/路径/选择器的定位器（与 T2 用例 22 同形）。 */
 const switchIn = (tree) => find(tree, (el) => el.props?.role === 'switch');
 const pathIn = (tree) => find(tree, (el) => el.props?.id === 'ppt-master-config-path');
+const templatesPathIn = (tree) =>
+  find(tree, (el) => el.props?.id === 'ppt-master-config-templates-path');
 const policyIn = (tree) => find(tree, (el) => el.props?.id === 'ppt-master-config-policy');
 const noticeIn = (tree) => find(tree, (el) => el.props?.className === 'ppt-master-config-notice');
 
@@ -2211,4 +2213,75 @@ test('工具可见范围: workspaceHolder 在同一代内引用稳定（不触�
   const before = Card.forwarder.workspaceHolder;
   face.apply(makeCtx({ form: makeFakeForm({ snapshot: scopeSnapshot() }) }).ctx);
   assert.notEqual(Card.forwarder.workspaceHolder, before, '换代后必须换引用');
+});
+
+// ─── 用例 26b：个人母版库路径（issue #94）──────────────────────────
+
+test('写面 set ops: templates.localPath', async () => {
+  installHookRuntime();
+  const { factory } = loadEntry();
+  const face = factory(makeRequire());
+  const { calls, rendered, zh } = renderWritable(face, {
+    snapshot: writableSnapshot({
+      value: {
+        venv: { enabled: false, path: '/base', oldPathPolicy: 'keep' },
+        templates: { localPath: '~/.ppt-master/templates/local' },
+      },
+    }),
+  });
+
+  const input = templatesPathIn(rendered.tree);
+  assert.ok(input !== undefined, '卡片应渲染个人母版库路径输入框');
+  assert.equal(input.props.value, '~/.ppt-master/templates/local', '控件显示宿主基值（不展开 ~）');
+  input.props.onChange({ target: { value: '/srv/templates' } });
+  const save = buttonByLabel(rendered.settle(), zh['action.save']);
+  await save.props.onClick();
+  rendered.settle();
+
+  assert.equal(calls.mutates.length, 1);
+  assert.deepEqual(calls.mutates[0].ops, [
+    { op: 'set', path: ['templates', 'localPath'], value: '/srv/templates' },
+  ]);
+});
+
+test('个人母版库：宿主未给基值 → 控件禁用且不可暂存（结构性守卫）', () => {
+  installHookRuntime();
+  const { factory } = loadEntry();
+  const face = factory(makeRequire());
+  const { rendered } = renderApplied(face, {
+    form: makeFakeForm({
+      snapshot: { status: 'ready', value: { venv: { enabled: false, path: '/base', oldPathPolicy: 'keep' } } },
+    }),
+  });
+
+  const input = templatesPathIn(rendered.tree);
+  assert.ok(input !== undefined, '字段仍渲染（保持字段集稳定）');
+  assert.equal(input.props.disabled, true, '缺基值 ⇒ 禁用');
+});
+
+test('重置: 只 unset venv 三叶，不动 templates', async () => {
+  installHookRuntime();
+  const { factory } = loadEntry();
+  const face = factory(makeRequire());
+  const { calls, rendered, zh } = renderWritable(face, {
+    snapshot: writableSnapshot({
+      value: {
+        venv: { enabled: true, path: '/base', oldPathPolicy: 'keep' },
+        templates: { localPath: '/srv/templates' },
+      },
+    }),
+  });
+
+  const reset = buttonByLabel(rendered.tree, zh['action.reset']);
+  assert.ok(reset !== undefined, '卡片应渲染重置按钮');
+  await reset.props.onClick();
+  rendered.settle();
+
+  const ops = calls.mutates[0].ops;
+  assert.deepEqual(ops.map((op) => op.path), [
+    ['venv', 'enabled'],
+    ['venv', 'path'],
+    ['venv', 'oldPathPolicy'],
+  ]);
+  assert.ok(!ops.some((op) => op.path[0] === 'templates'), '重置不得顺带清空个人母版库路径');
 });

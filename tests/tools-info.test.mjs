@@ -6,9 +6,10 @@ import { join } from 'node:path';
 
 import { listSkillDirs } from '../lib/skill-provider.js';
 import { createTools } from '../lib/tools.js';
+import { syncTemplates } from '../lib/templates.js';
 
 /**
- * Task 5 契约：`ppt_master_info` 工具（八字段 info 对象 + 主目录锚定；`venv` 为 Task 7 追加）。
+ * Task 5 契约：`ppt_master_info` 工具（九字段 info 对象 + 主目录锚定；`venv` 为 Task 7、`templates` 为 #94 追加）。
  *
  * 用例集按 brief Step 1 构造 **per-case 独立 tmp 树**（每例 `mkdtempSync`，`finally`
  * 中整体 `rmSync`）：不复用 Task 3 的 4 目录 fixture（其含 `.hidden/`、`broken/` 等
@@ -35,7 +36,7 @@ const INFO_INDEX = 0;
 /** 工具入参 schema：无参数（与 T4 stub 逐字相同）。 */
 const EMPTY_PARAMETERS = { type: 'object', properties: {}, additionalProperties: false };
 
-/** 八字段的逐字名单（output.schema 属性集 = info 对象字段集；`venv` 为 Task 7 追加）。 */
+/** 九字段的逐字名单（output.schema 属性集 = info 对象字段集；`venv` 为 Task 7、`templates` 为 #94 追加）。 */
 const INFO_FIELDS = [
   'pluginVersion',
   'upstreamVersion',
@@ -45,6 +46,7 @@ const INFO_FIELDS = [
   'primaryIsFallback',
   'repository',
   'venv',
+  'templates',
 ];
 
 /**
@@ -155,7 +157,7 @@ function makeVenv(parent, name, { interpreter = true, pip = true, marker = true 
   return dir;
 }
 
-// ─── 工具形态（八字段 schema + 注册面） ──────────────────────────
+// ─── 工具形态（九字段 schema + 注册面） ──────────────────────────
 
 test('info: createTools()[0] name 逐字 ppt_master_info、parameters 与 stub 同形态', () => {
   const tool = createTools()[INFO_INDEX];
@@ -198,12 +200,12 @@ test('info: description 的 venv 提示语切换——enabled=true 才追加、�
   assert.ok(!parts[0].includes('/tmp/venv-on'), '提示语不复述配置路径（不泄漏配置值）');
 });
 
-test('info: output.schema 为 object-rooted、八字段属性集、显式 additionalProperties:false', () => {
+test('info: output.schema 为 object-rooted、九字段属性集、显式 additionalProperties:false', () => {
   const { schema } = createTools()[INFO_INDEX].output;
   assert.equal(schema.type, 'object');
   assert.equal(schema.additionalProperties, false);
   assert.equal(schema.type === 'json', false, "不得用 type:'json'（SDK 静默降级为空契约）");
-  assert.deepEqual(Object.keys(schema.properties), INFO_FIELDS, '属性集即 info 八字段');
+  assert.deepEqual(Object.keys(schema.properties), INFO_FIELDS, '属性集即 info 九字段');
   // 逐字段类型锁死：任何字段被改名/改型/漏掉都会在这里转红。
   assert.deepEqual(schema.properties.pluginVersion, { type: 'string' });
   assert.deepEqual(schema.properties.upstreamVersion, { oneOf: [{ type: 'string' }, { type: 'null' }] }, 'upstreamVersion 可空（缺 metadata → null）');
@@ -377,7 +379,7 @@ test('info: pluginVersion 读包内 package.json、repository 为上游仓库常
     const pkg = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'));
     assert.equal(info.pluginVersion, pkg.version, 'pluginVersion 来自本包 package.json');
     assert.equal(info.repository, DEFAULT_REPOSITORY, 'repository 为常量（与 sync 默认 --repo 一致）');
-    assert.deepEqual(Object.keys(info), INFO_FIELDS, 'info 恰为八字段（顺序逐字）');
+    assert.deepEqual(Object.keys(info), INFO_FIELDS, 'info 恰为九字段（顺序逐字）');
   } finally {
     remove();
   }
@@ -650,5 +652,69 @@ test('info: venv 引用袋现读——两次 execute 之间换代，payload 与 
     );
   } finally {
     box.remove();
+  }
+});
+
+// ─── 个人母版库小节（issue #94）───────────────────────────────────
+
+test('info.templates: 未配置 → unmanaged（四字段在场、全 null，render 不编造默认路径）', async () => {
+  const { root, remove } = makeRoot();
+  try {
+    makeSkill(root, 'ppt-master', 'ppt-master', '9.9.9');
+    const tool = createTools({ skillRoots: [root] })[INFO_INDEX];
+    const info = await tool.execute({}, {});
+
+    assert.deepEqual(info.templates, {
+      state: 'unmanaged',
+      configured: null,
+      effective: null,
+      reason: null,
+    });
+    const text = tool.output.render({}, info)[0].text;
+    assert.ok(text.includes('templates: unmanaged'), 'render 点出未配置');
+    assert.ok(!text.includes('~/.ppt-master/templates/local'), 'render 不复述默认路径（不造第二份真相）');
+  } finally {
+    remove();
+  }
+});
+
+test('info.templates: 链接就位 → linked，configured/effective 各自如实', async () => {
+  const { root, remove } = makeRoot();
+  try {
+    makeSkill(root, 'ppt-master', 'ppt-master', '9.9.9');
+    mkdirSync(join(root, 'ppt-master', 'templates'), { recursive: true });
+    const library = join(root, 'library');
+    syncTemplates({ templates: { localPath: library }, skillDir: join(root, 'ppt-master') });
+
+    const tool = createTools({
+      skillRoots: [root],
+      templates: { localPath: { get: () => library } },
+    })[INFO_INDEX];
+    const info = await tool.execute({}, {});
+
+    assert.equal(info.templates.state, 'linked');
+    assert.equal(info.templates.configured, library);
+    assert.equal(info.templates.effective, library);
+    assert.equal(info.templates.reason, null);
+    assert.ok(tool.output.render({}, info)[0].text.includes(`templates: linked configured=${library}`));
+  } finally {
+    remove();
+  }
+});
+
+test('info.templates: 配置非法 → degraded/invalid-path，effective 为 null', async () => {
+  const { root, remove } = makeRoot();
+  try {
+    makeSkill(root, 'ppt-master', 'ppt-master', '9.9.9');
+    const tool = createTools({ skillRoots: [root], templates: { localPath: 'relative/lib' } })[INFO_INDEX];
+    const info = await tool.execute({}, {});
+
+    assert.equal(info.templates.state, 'degraded');
+    assert.equal(info.templates.reason, 'invalid-path');
+    assert.equal(info.templates.configured, 'relative/lib');
+    assert.equal(info.templates.effective, null);
+    assert.ok(tool.output.render({}, info)[0].text.includes('templates: degraded (invalid-path)'));
+  } finally {
+    remove();
   }
 });

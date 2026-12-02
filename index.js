@@ -24,6 +24,7 @@ import { mountToolScope, assertWhenCapable } from './lib/scope-host.js';
 import { createSkillProvider, parseFrontmatter } from './lib/skill-provider.js';
 import { createTools } from './lib/tools.js';
 import { assembleInjectionBag, effectiveInterpreter, snapshotVenvConfig } from './lib/venv.js';
+import { snapshotTemplatesConfig, syncTemplates, templatesSkillDir } from './lib/templates.js';
 
 export const name = 'dsh-ppt-master-wrapper';
 
@@ -217,7 +218,11 @@ const UPSTREAM_VERSION = (() => {
  */
 const CONFIG_ANNOTATION =
   `ppt-master 包装层配置（插件版本 ${PLUGIN_VERSION}；上游 ppt-master ${UPSTREAM_VERSION}；`
-  + `SKILL_DIR ${SKILL_DIR}）。venv 隔离开关与路径在此配置，变更经宿主热重载即时生效。`;
+  + `SKILL_DIR ${SKILL_DIR}）。venv 隔离开关、路径与个人母版库路径在此配置，`
+  + '变更经宿主热重载即时生效。';
+
+/** 打包的 `skills/` 根：apply 未收到 `skillRoots` 时个人母版库链接的落点依据。 */
+const PACKAGED_SKILLS_ROOT = fileURLToPath(new URL('./skills/', import.meta.url));
 
 /**
  * 原生配置页 schema（spec §5.1）。
@@ -277,6 +282,19 @@ export const Config = z.object({
       )
       .volatile(),
   }).description('工具可见范围：仅影响 ppt_master_info / ppt_master_check_env / ppt_master_setup_deps 三个工具；技能条目不受影响。'),
+  templates: z.object({
+    localPath: z
+      .string()
+      .default('~/.ppt-master/templates/local')
+      .description(
+        '个人母版库路径（templates/local）：~ 于使用处按 DSH 宿主进程 HOME 展开；'
+          + '插件装载时把包内 skills/ppt-master/templates/local 维护成指向该目录的目录链接，'
+          + '故插件更新替换包目录后个人模板仍在。路径须为绝对路径或 ~ 前缀；'
+          + '包内已有非空真目录时不动它（个人模板仍会随包更新丢失，需手动清空后重启）；'
+          + 'pnpm 共享 store 布局（包目录为软链）拒绝写入。',
+      )
+      .volatile(),
+  }).description('个人母版库外置：让 templates/local 跨插件更新保留；仅在插件装载时维护链接。'),
 }).description(CONFIG_ANNOTATION);
 
 // ─── apply ───────────────────────────────────────────────────────
@@ -292,6 +310,24 @@ export const Config = z.object({
 function invalidVenvWarning(venv, reason) {
   return `${name}: venv.path 无效（${reason}）——venv 视为关闭，按系统模式运行；`
     + `请在设置页修正 venv.path（当前值：${String(venv?.path)}）`;
+}
+
+/** 个人模板库外置失败的降级日志正文（apply 期与 volatile 更新期共用同一文案）。 */
+function templatesWarning(outcome, localDir) {
+  const target = outcome.effective ?? String(outcome.configured);
+  if (outcome.state === 'shared-store') {
+    return `${name}: 个人模板库未外置——包目录位于共享 store（软链），写入会影响其他项目；`
+      + `请改用非共享布局安装（templates.localPath：${target}）`;
+  }
+  if (outcome.reason === 'invalid-path') {
+    return `${name}: templates.localPath 无效（须为绝对路径或 ~ 前缀）——个人模板库未外置；`
+      + `请在设置页修正（当前值：${String(outcome.configured)}）`;
+  }
+  if (outcome.reason === 'not-empty') {
+    return `${name}: ${localDir} 已存在非空目录，未改动——其中的个人模板仍会随插件更新丢失；`
+      + `请备份后清空该目录再重启（目标：${target}）`;
+  }
+  return `${name}: 个人模板库链接失败（文件系统错误）——个人模板未外置（目标：${target}）`;
 }
 
 /**
@@ -379,21 +415,53 @@ export function apply(ctx, opts) {
   if (lastInvalidReason !== null) console.warn(invalidVenvWarning(bag.venv, lastInvalidReason));
   if (typeof ctx.on === 'function') {
     const off = ctx.on('loader/volatile-update', () => {
-      let live;
       try {
-        live = snapshotVenvConfig(venvSource);
+        const live = snapshotVenvConfig(venvSource);
+        const reason = effectiveInterpreter(live).invalidReason;
+        if (reason !== lastInvalidReason) {
+          lastInvalidReason = reason;
+          if (reason !== null) console.warn(invalidVenvWarning(live, reason));
+        }
       } catch {
-        return; // 引用袋读不出当前值就没有可信结论：不告警（工具侧另有回落快照的兜底）
+        // 引用袋读不出当前值就没有可信结论：不告警（工具侧另有回落快照的兜底）
       }
-      const reason = effectiveInterpreter(live).invalidReason;
-      if (reason !== lastInvalidReason) {
-        lastInvalidReason = reason;
-        if (reason !== null) console.warn(invalidVenvWarning(live, reason));
-      }
+      // 个人母版库：改路径保存后当场重指（旧目录内容原地不动）。
+      applyTemplates();
     });
     // 订阅装在根 ctx 上，插件卸载不会自动回收：与 scope 的 disposer 同样显式挂 effect。
     if (typeof ctx.effect === 'function') ctx.effect(() => off, `${name}: venv config watch`);
   }
+
+  // 个人母版库外置（issue #94）：把包内 `skills/ppt-master/templates/local` 维护成指向
+  // 用户目录的链接。`opts.templates` 缺省（测试/嵌入形态）⇒ `unmanaged`、零写入——检出树
+  // 里绝不留下链接（`prepack` 哨兵会拦发布）。装载期与 volatile 更新期共用 `syncTemplates`，
+  // 故改路径保存后旧目录内容原地不动、链接当场重指。
+  let templatesSource = opts?.templates;
+  try {
+    templatesSource = opts?.templates;
+  } catch {
+    templatesSource = undefined;
+  }
+  const templatesRoot = Array.isArray(bag.skillRoots) && bag.skillRoots.length > 0
+    ? bag.skillRoots[0]
+    : PACKAGED_SKILLS_ROOT;
+  const templatesDir = templatesSkillDir(templatesRoot);
+  let lastTemplatesKey = null;
+  const applyTemplates = () => {
+    let outcome;
+    try {
+      outcome = syncTemplates({ templates: snapshotTemplatesConfig(templatesSource), skillDir: templatesDir });
+    } catch {
+      return; // 读配置失败没有可信结论：不告警（info 侧另有回落）
+    }
+    const key = `${outcome.state}:${outcome.reason ?? ''}:${outcome.effective ?? ''}`;
+    if (key === lastTemplatesKey) return;
+    lastTemplatesKey = key;
+    if (outcome.state === 'degraded' || outcome.state === 'shared-store') {
+      console.warn(templatesWarning(outcome, join(templatesDir, 'templates', 'local')));
+    }
+  };
+  applyTemplates();
 
   // The registry takes a factory, matching the upstream reference shape. The second
   // argument is the venv subset of the injection bag (方案甲：roots 保持首参数组；
@@ -417,7 +485,7 @@ export function apply(ctx, opts) {
   // subset travels the same bag; the test-only `testSeams` channel is deliberately
   // omitted on the production path (Task 9 consumes it through `createTools`).
   // Method form here too, for the same traceable-`this` reason as above.
-  const toolDefinitions = createTools({ skillRoots: bag.skillRoots, venv: venvSource });
+  const toolDefinitions = createTools({ skillRoots: bag.skillRoots, venv: venvSource, templates: templatesSource });
 
   // 工具可见范围（`docs/superpowers/specs/2026-11-18-tool-scope-when-design.md`）。
   // 唯一路径是宿主**步骤级** `when`：`register(def, { when })` 后由 `tools.resolve()`
