@@ -294,13 +294,13 @@ export const Config = z.object({
       .default(TEMPLATES_DEFAULTS.localPath)
       .description(
         '个人母版库路径（templates/local）：~ 于使用处按 DSH 宿主进程 HOME 展开；'
-          + '插件装载时把包内 skills/ppt-master/templates/local 维护成指向该目录的目录链接，'
-          + '故插件更新替换包目录后个人模板仍在。路径须为绝对路径或 ~ 前缀；'
-          + '包内已有非空真目录时不动它（个人模板仍会随包更新丢失，需手动清空后重启）；'
+          + '插件装载与配置热更新时把包内 skills/ppt-master/templates/local 维护成指向该目录的'
+          + '目录链接，故插件更新替换包目录后个人模板仍在。路径须为绝对路径或 ~ 前缀；'
+          + '包内已有非空目录或文件时不动它（个人模板仍会随包更新丢失，需手动清空后重启）；'
           + '插件包由安装器持有时拒绝写入（pnpm 的 node_modules/.pnpm 布局，或软链形式的包目录）。',
       )
       .volatile(),
-  }).description('个人母版库外置：让 templates/local 跨插件更新保留；仅在插件装载时维护链接。'),
+  }).description('个人母版库外置：让 templates/local 跨插件更新保留；装载与配置热更新时维护链接。'),
 }).description(CONFIG_ANNOTATION);
 
 // ─── apply ───────────────────────────────────────────────────────
@@ -322,19 +322,23 @@ function invalidVenvWarning(venv, reason) {
 function templatesWarning(outcome, localDir) {
   const target = outcome.effective ?? String(outcome.configured);
   if (outcome.state === 'shared-store') {
-    return `${name}: 个人模板库未外置——插件包位于安装器管理的 store`
-      + `（pnpm 的 node_modules/.pnpm，或软链形式的包目录），写入会被安装/升级覆盖；`
+    return `${name}: 个人模板库未外置——插件包位于安装器管理的目录`
+      + `（pnpm 的 node_modules/.pnpm，或调用方传入的软链路径），写入会被安装/升级覆盖；`
       + `请改用非共享布局安装（templates.localPath：${target}）`;
   }
   if (outcome.reason === 'invalid-path') {
-    return `${name}: templates.localPath 无效（须为绝对路径或 ~ 前缀）——个人模板库未外置；`
-      + `请在设置页修正（当前值：${String(outcome.configured)}）`;
+    return `${name}: templates.localPath 无效（须为绝对路径或 ~ 前缀）——个人模板库未按当前配置外置；`
+      + `此前若已建过链接，它仍在原地。请在设置页修正（当前值：${String(outcome.configured)}）`;
   }
   if (outcome.reason === 'not-empty') {
-    return `${name}: ${localDir} 已存在非空目录，未改动——其中的个人模板仍会随插件更新丢失；`
-      + `请备份后清空该目录再重启（目标：${target}）`;
+    return `${name}: ${localDir} 已存在非空目录或文件，未改动——其中的个人模板仍会随插件更新丢失；`
+      + `请备份后清空该路径再重启（目标：${target}）`;
   }
-  return `${name}: 个人模板库链接失败（文件系统错误）——个人模板未外置（目标：${target}）`;
+  if (outcome.reason === 'not-a-directory') {
+    return `${name}: 个人模板库目标不是目录（${target}）——未改动；`
+      + `请把 templates.localPath 指到一个目录（此前若已建过链接，它仍在原地）`;
+  }
+  return `${name}: 个人模板库链接失败（文件系统错误）——个人模板未按当前配置外置（目标：${target}）`;
 }
 
 /**
@@ -473,7 +477,7 @@ export function apply(ctx, opts) {
       // 个人母版库：改路径保存后当场重指（旧目录内容原地不动）。
       applyTemplates();
     });
-    // 同一订阅也重算 templates 链接（`applyTemplates` 在处理器开头无条件调用）。
+    // 同一订阅也重算 templates 链接（处理器末尾无条件调用 `applyTemplates`）。
     // 订阅装在根 ctx 上，插件卸载不会自动回收：与 scope 的 disposer 同样显式挂 effect。
     if (typeof ctx.effect === 'function') ctx.effect(() => off, `${name}: config watch`);
   }

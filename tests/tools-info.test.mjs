@@ -702,6 +702,23 @@ test('info.templates: 链接就位 → linked，configured/effective 各自如�
   }
 });
 
+test('info.templates: 非字符串配置值归一为字符串，载荷不违反自身 schema', async () => {
+  const { root, remove } = makeRoot();
+  try {
+    makeSkill(root, 'ppt-master', 'ppt-master', '9.9.9');
+    mkdirSync(join(root, 'ppt-master', 'templates'), { recursive: true });
+    // 嵌入形态可能塞进非字符串（宿主 schema 会拦，直接构造 tools 时不会）。
+    const tool = createTools({ skillRoots: [root], templates: { localPath: 42 } })[INFO_INDEX];
+    const info = await tool.execute({}, {});
+
+    assert.equal(info.templates.state, 'degraded');
+    assert.equal(info.templates.reason, 'invalid-path');
+    assert.equal(typeof info.templates.configured, 'string', 'schema 声明 string|null，不得漏出数字');
+  } finally {
+    remove();
+  }
+});
+
 test('info.templates: 配置非法 → degraded/invalid-path，effective 为 null', async () => {
   const { root, remove } = makeRoot();
   try {
