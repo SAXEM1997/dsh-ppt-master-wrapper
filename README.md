@@ -227,7 +227,7 @@ dsh-ppt-master-wrapper/
 ├── lib/                              # 客户端半边 / 工具 / venv / skill provider / scope
 ├── skills/ppt-master/                # ★ 上游 vendor 树（逐字节，零改写）
 ├── scripts/                          # sync-upstream / verify-plugin / check-dsh-compat
-├── tests/                            # node:test 全套（792 用例）
+├── tests/                            # node:test 全套（793 用例）
 ├── docs/superpowers/                 # 设计与计划文档（开发史）
 ├── .github/                          # CI 与 issue/PR 模板
 └── README / AGENTS.md / CONTRIBUTING.md / NOTICE / LICENSE
@@ -241,42 +241,23 @@ dsh-ppt-master-wrapper/
 
 ```bash
 node scripts/check-dsh-compat.mjs     # 契约检查：spec §7.7 六项（+⑦）设计成立性前置
-node --test tests/*.test.mjs          # 全套测试（CI 等价 792/790（2 条 skip）；本机真实 SDK 环境另有 11 条环境红，签名见 AGENTS §4；若存在 `~/.ppt-master/.env` 再加 1 条 `envFileExists`）
+node --test tests/*.test.mjs          # 全套测试（CI 等价 793/791（2 条 skip）；本机真实 SDK 环境另有 11 条环境红，签名见 AGENTS §4；若存在 `~/.ppt-master/.env` 再加 1 条 `envFileExists`）
 node scripts/verify-plugin.mjs --upstream .upstream/refs/tags/<ref>@<sha>   # 完整性校验（需缓存目录）
 ```
 
-无宿主 SDK 的机器（含 CI）：`node tests/helpers/stub-sdk.mjs .ci-stub` 建默认 stub 树，以 `DSH_NODE_MODULES=$PWD/.ci-stub/node_modules` 跑前两条（预期 792/790/2 skip，skip 为显式声明）；机制与红灯形态见 [AGENTS.md](AGENTS.md) §4，CI 见 `.github/workflows/ci.yml`。
+无宿主 SDK 的机器（含 CI）：`node tests/helpers/stub-sdk.mjs .ci-stub` 建默认 stub 树，以 `DSH_NODE_MODULES=$PWD/.ci-stub/node_modules` 跑前两条（预期 793/791/2 skip，skip 为显式声明）；机制与红灯形态见 [AGENTS.md](AGENTS.md) §4，CI 见 `.github/workflows/ci.yml`。
 
 ## 版本历史
 
 | 版本（tag） | 说明 |
 |------|------|
-| `v6.7.0` | 首次交付：vendor 上游 v6.7.0 + skill provider + 三生命周期工具 + 三脚本 |
-| `v6.7.0-r1` … `r2` | 包装层修订（审查修复波：同步脚本健壮性） |
-| `v6.7.0-r3` | venv 解释器隔离 + 插件页配置卡片 + GitHub 发布面 |
-| `v6.7.1` | 上游同步：vendor v6.7.1（逐字节） |
-| `v6.7.1-r1` | 工具可见范围（scope 双键 + 装配层移除 + guard 兜底） |
-| `v6.7.1-r2` | 审查修复波：scope 运行时加固（`safeString` / 注入看门狗 / disposed 清理 / 每轮单次刷新）+ 卡片勾选框基值缺失禁用与只读样式 + 契约探针补强 + 单轮严格定位判据 |
-| `v6.7.1-r3` | venv 配置**现读**：卡片保存后三个工具立即按新 `venv.*` 工作，不再读 apply 期快照（设计 R8 / issue #16）；配置改坏时保存即告警 |
-| `v6.7.3` | 上游同步：vendor v6.7.3（逐字节）。含 v6.7.2 的「不再静默丢失/覆盖内容」一批修复（skill-only 安装的项目落工作目录、PDF 表格不再按单篇样例重写、HTML/`.txt` 按声明编码解码、同名批次互不覆盖、图像检索整词匹配、原生图表 part 名冲突、公式 MCE fallback 让 WPS/LibreOffice 不再空白）与 v6.7.3 的 Edit Native 往返修复；另修 `verify-plugin` 的 `baseName` 反斜杠兼容（Windows 上第⑥项不再误报） |
-| `v6.8.0` | 上游同步：vendor v6.8.0（逐字节）。AI 图像生成默认换 `gpt-image-2.5-sunburst`（约 1/4 输出 token、约一半耗时、支持真 RGBA 透明），`aspect_ratio` 接受任意正 W:H，`Retry-After` 全后端与 manifest 重排生效；Edit Native 的数据变更图表改为原地 patch（渐变/图例/单点标签等保留），合并单元格表格改任一格不再让 `--native-charts-and-tables` 失败；PPTX 导入零尺寸几何不再硬失败（无法恢复者保留并报告），作者隐藏内容不再泄漏进源 Markdown/Beautify 清单/重建讲解词；`source_to_md` 保留 Office Math 为 LaTeX、DOCX 文本与 Word 显示一致、EPUB/ODT/RTF 找回被跳过文本；动画时长按 PowerPoint beat 语义；超链接比较前先 XML 解码；支持的 Python 上限改为 3.14 |
-| `v6.8.0-r1` | 包装层修订（无运行时行为变更）：`check-dsh-compat` 的 guard 探针适配 DSH 0.2.2 的「执行外置」契约——先挂 `@deepseek-ai/dsh-tool-executor-native` 再按批量 `tools.execute` 调用，0.2.1 及更早仍走单调用，两代 SDK 均绿；顺手清掉 `schemaOf` 时代的陈旧文档坐标，并在 AGENTS §3 登记两代执行契约。vendor 树保持 v6.8.0 逐字节 |
-| `v6.8.0-r2` | scope 运行时两处收口（issue #33）：① 注入看门狗 5s → 30s——boot 期注入回调常在 5s 后才到，旧值把正常启动记成「判定未生效、工具处处可见」且永不撤回；② 判定/装层前**判活**——`cannot create effect on inactive context` 的真含义是「会话已销毁」（cordis `assertActive` 只在 `fiber.uid === null` 时抛），短命子会话（mnemon idle review）不再刷 `restrict 安装被宿主拒绝`；③ 新增一条 `scope 已激活（注入等待 Nms）：判定 N 个会话，隐藏 M 个` 摘要。默认 `global` 仍零日志 |
-| `v6.8.0-r3` | 装载期竞态修复（issue #36）：`schemastery` 的 CJS 构建首行同步 `require()` ESM-only 的 `cosmokit`，而宿主以并行 `import()` 装载插件，同批有插件正在加载 cosmokit 时该 require 抛 `ERR_REQUIRE_ESM_RACE_CONDITION`，整个插件不装载。现于 `require` 之前先 `await import()` 预热 cosmokit，解析锚点落在 **schemastery 自身**（非提升布局下才不会静默退化）。入口模块因此带顶层 `await`；预热失败落回原路径。vendor 树保持 v6.8.0 逐字节 |
-| `v6.8.0-r4` | 环境声明与仓库约定修订：`engines.node` 由 `>=20.0.0` 校正为 `>=22.12.0`（装载链路需 `require(esm)`）；CI 兼容 job 改为 `node22-compat` 并钉死该下限；release 说明格式约定为「严谨总结 + 每 PR 一行 + 中英双语」。无运行时行为变更 |
-| `v6.9.0` | 上游同步：vendor v6.9.0（逐字节）。Image→PPTX 新增 OCR 文本证据——`image_ocr.py scan` 把归一化页图 OCR 成可复核文本块（行框、估算字号、取样墨色），文字层成为「去文字底板」之上的原生文本，`merge-base` 会回读底板、发现文本框内残留文字时以 exit 3 报出；新增 `image_layers.py`（`check` 校验图层与页面配准、`diff-matte` 由页面自身像素导出图层、`mono-matte` 从色板切单色图形）与 `image_normalization.py`；profile 不再绑定单一宿主，任意带参考图路径的视觉宿主均可（文本去除默认 `-b openai`、注册图层默认 `-b gemini`）。`image_gen.py` 支持 `--gif-frames` 生成动态 GIF 与 `gpt-image-2.6` 系列，每张图按其文件名格式只写一次（`.jpg` 保留 Gemini 原始 JPEG 字节，不再 PNG 往返留孤儿）；旁白新增 `--provider openai`（`gpt-realtime-2.1-mini` 走 Realtime WebSocket，替代 2027-01-06 退役的 `tts-1`／`gpt-4o-mini-tts`）。覆盖写入修复：导出 `-o` 指向源 PPTX、`source_to_md` 输出指向输入（含硬链接别名）均在写盘前拒绝；模板重装改写 `Installed-from` 行而非叠加。依赖清单 19 条逐字不变（venv 无需重建），另清理 6.8.0 误入 vendor 的 `__pycache__` |
-| `v6.9.0-r1` | npm 渠道与发布可追溯性。`package.json` 增 `publishConfig`（钉死 `registry.npmjs.org`——本机默认 registry 是镜像站，镜像不能发布）；双语 README 安装段把 npm 提为方式一，并补 semver 提示（`6.9.0-r1` 属**预发布**，`^6.9.0` 不含它，锁定修订版须写全版本号）；维护者手册新增 npm 发布流程。发布改由 `.github/workflows/publish.yml` 在 CI 侧执行 `npm stage publish`——维护机出口上行被限到 ~23 KB/s，17.7 MB 的 tarball 传不完（三次实测均中途 ECONNRESET），runner 上行正常；维护者带 2FA `npm stage approve` 完成发布。该 workflow 现按必填 `version` 输入检出 `refs/tags/v<version>` 并断言 `package.json.version` 与之一致：旧版从触发那一刻的 main 取码，正是这一点让已发布的 6.9.0 与 tag `v6.9.0` 不是同一棵树；同时对 `npm stage publish` 启用 `--provenance`（`id-token: write`），由 npm 签发把包绑定到 commit 与 workflow 的签名证明。无运行时行为变更 |
-| `v6.9.0-r2` | 装载期解析回到正路（**运行时行为有变**）：宿主进程里 `DSH_HOME` / `DSH_PROFILE` / `DSH_PROFILE_DIR` **恒为空**——它们只由 `dsh-shell-env` 在每次 shell 调用时现造，`dsh-app-boot` 的 `.env` 分层又把 `DSH_*` 前缀列为 bootstrap-only 直接拒绝；原实现只认这三个环境变量，故 Desktop 直启、或从普通终端启动 `dsh` 时装载即抛「定位链四级均未命中」，整个插件不启用（即 `1 entry did not activate` 那一行）。现改为**先裸导入** `@deepseek-ai/schemastery`（装好的插件由 Node 从 profile 的 `node_modules` 解析，与官方插件同一条路径），未命中才落回 env 定位链——那条链现在只服务 `link:` 的符号链接开发形态 |
-| `v6.9.0-r3` | 工具可见范围改用宿主**步骤级 `when`**（**运行时行为有变；引擎下限抬到 DSH ≥ 0.2.2-rc.1**）：删除 per-agent `tools.restrict` 装配层、根 ctx `tools.guard` 兜底、`agent/created` 订阅、注入看门狗与复检定时器（净删约 2100 行）；三个工具改为 `tools.register(def, { when })`，由宿主每步 `tools.resolve` 逐个 `await`。判定同步、永不抛；`global` 不读注册表；`selected` 全程 fail-closed。两级判定：`resolveNow`（会话成员 + 字符串路径）同步回答本步，未命中且有 `cwd` 时排一次异步精化（`judgeAgent` + `resolveByPath`，单飞 + 2s 节流 + 代际）。缓存按 **agent 对象**（WeakMap）而非 id：正缓存绑定 `cwd`、命中依据（`member`/`path`）与注册表指纹，`no-match` 负缓存与注册表指纹绑定（清单变了才重排）。**行为差异**：隐藏工具被调用由自定义中文解释变为宿主 `UNKNOWN_TOOL`；0.2.1 及更早**整插件拒绝装载**（`engines.dsh` + 装载期 `assertWhenCapable` 双重把关），仍用 0.2.1 的用户请停留在 `v6.9.0-r2`。测试 734 → 702（旧机制用例随代码删除，补 when 语义与缓存失效用例） |
-| `v6.10.0` | 上游同步（规则①）：vendor v6.10.0 逐字节（`refs/tags/v6.10.0@d8f704b…`），`lib/client.js` 两常量与 `package.json.version` 联动为 `6.10.0`；包装层 `v6.9.0-r1..r3` 按规则①归零。结构变化 **0 项**（49 files，+2146 −344，无删除、无目录增删）；`requirements.txt` 逐字未变 ⇒ venv 无需重建；`SKILL.md` 只改 `metadata.version`，入口技能正文的替换规则仍成立。**适配要点**：上游本版把「个人模板库」定在 `skills/ppt-master/templates/local/<kind_dir>/`（上游自家 `.gitignore` 该路径，release 里从不出现），包装层因此四处配套：`sync-upstream.mjs` 新增 `installSkills()` 在替换 vendor 面前暂存并还原该目录（原实现会静默删除用户数据）；`verify-plugin` 第⑥项把它列为唯一面内豁免（运行时数据，不算 vendor 分歧）；根 `.gitignore` 忽略该路径；`check-pack.mjs` 作为 `prepack` 哨兵拦截它进包体（`.npmignore` 实测无效）。测试 702 → **715**。个人模板库位于插件包内，`dsh plugin add` 升级会随包替换 ⇒ 升级前请自行备份 |
-| `v6.10.0-r1` | 系统解释器链路补全（**运行时行为有变**）：`check_env` 在 `python3` 缺失时回退 `python`（先取达标的候选，低于 3.10 的只作最后兜底），payload 新增顶层 `pythonCommand`，渲染写明实际命中的命令；`setup_deps` 系统模式按 `pip3` → 解析出的解释器 `-m pip` → `pip` 解析安装器，且 `pip3` 只在未报 Python 2、自报 minor 与 `check_env`/guard 所用解释器一致时采用。个人模板库链路补齐：同步时暂存还原（遗留暂存先归位、与现场并存时合并）、`verify-plugin` 第⑥项面内豁免、`prepack` 哨兵拦截个人模板进包体（`.npmignore` 实测无效）。README 补充 Windows 沙箱宿主下预览服务 `--daemon` 不可用的替代用法。测试 715 → 733 |
 | `v6.10.0-r2` | 发版流程改为 tag 驱动（**无运行时行为变更**）：推 `v<version>` tag 触发 `.github/workflows/release.yml`，依次执行门禁（tag 与 manifest、`docs/releases/` notes、README/AGENTS 版本行、`lib/client.js` 的 `PLUGIN_VERSION`、附注 tag 且指向 main、vendor 文件数、stub 树全套、`npm pack`）→ `npm whoami` 预检 → `npm publish --provenance --tag latest`（版本已存在则跳过）→ 本地打包与 registry 产物逐文件比对（#90；r2 发布当时为 shasum 比对）→ `gh release create --notes-file --verify-tag`；`publish.yml` 保留为 2FA 兜底（同样需要可用的 `NPM_TOKEN`，且不跑 notes、记账与测试）。dry-run 支持 `source_ref`，可在 main 上预演门禁与打包（tag 相关与发布路径不覆盖）。本版另修正初版流水线里同义反复的 shasum 校验（改为逐文件比对），并补 vendor 完整性、附注 tag/on-main 与 `PLUGIN_VERSION` 三项门禁。 |
 | `v6.10.0-r3` | 发布流水线三处修正（**无运行时行为变更**）：产物校验改为解包逐文件比对；发布探测加 `--prefer-online`，补跑不再重放 E404 缓存；`on main` 门禁改为比较检出的 tag 提交（此前 dispatch 补跑恒过）。同时订正 README/AGENTS/notes 与冻结产物不一致的表述。 |
+| `v6.10.1` | 上游同步（规则①）：vendor v6.10.1 逐字节（refs/tags/v6.10.1@ecc52633e52b010b42cc74264500d5b8aadf170b），`lib/client.js` 两常量与 `package.json.version` 联动为 `6.10.1`；包装层 `v6.10.0-r1..r3` 三次修订按规则①归零。结构变化 **0 项**；`requirements.txt` 逐字未变 ⇒ venv 无需重建。上游要点：并发 source 导入加锁；Windows 预览服务 breakaway 回退只在 `ERROR_ACCESS_DENIED` 时降级并提示改用前台托管（回应 #357）；Pixabay key 日志脱敏；skill-only ZIP 排除开发测试。测试仍 733（CI 等价 733/731）。 |
 | `v6.10.1-r1` | 个人母版库外置（#94，**运行时行为有变**）：`templates.localPath` 新配置叶（volatile），装载期把包内 `skills/ppt-master/templates/local` 维护成指向用户目录的链接，插件更新后个人模板仍在；改路径保存即重指、旧目录原地不动；非空真目录不删不搬（`degraded/not-empty`）；把路径指回 `skills/ppt-master/` 即判关闭（`disabled`），pnpm isolated 布局零写入拒绝（`shared-store`）。新增内存合成技能 `ppt-create-template`（路由到上游 `workflows/create-template.md`，不重述规则）。`ppt_master_info` 增 `templates` 小节与 `templates:` 行；卡片增路径字段。`lib/venv.js` 抽出 `expandHomePath()` 供 `venv.path` 与 `templates.localPath` 共用。链接换位先暂存后改名，建链接失败不丢包内占位；重叠判定含 `..` 与软链别名。测试 733 → 783 |
 | `v6.10.1-r2` | 文档排版与发布校验收口（**无运行时行为变更**）：发布产物校验窗口放宽到约 19.5 分钟、超时打印最后一次 npm 错误（#104）；双语 README 版本表删除表体内空行，恢复为单张连续表（#106，#105 报告）；新增 `scripts/check-docs.mjs` 文档表格体检——表体内空行、表格行单元格数多于表头（渲染器静默丢弃多余单元格），扫根目录 `*.md` + `docs/**` + `.github/**`（#107/#109/#110/#111/#112/#113/#114，四轮独立复审后改为一次性分类的线性实现，判定以 GitHub 渲染为准）；顺带修掉 `AGENTS.md` 两行表格里未转义的竖线（此前被 GitHub 截断）；删除误提交的 CI 日志缓存并忽略 `.tmp-*/`（#108）。测试仍 792（CI 等价 792/790） |
-| `v6.10.1` | 上游同步（规则①）：vendor v6.10.1 逐字节（refs/tags/v6.10.1@ecc52633e52b010b42cc74264500d5b8aadf170b），`lib/client.js` 两常量与 `package.json.version` 联动为 `6.10.1`；包装层 `v6.10.0-r1..r3` 三次修订按规则①归零。结构变化 **0 项**；`requirements.txt` 逐字未变 ⇒ venv 无需重建。上游要点：并发 source 导入加锁；Windows 预览服务 breakaway 回退只在 `ERROR_ACCESS_DENIED` 时降级并提示改用前台托管（回应 #357）；Pixabay key 日志脱敏；skill-only ZIP 排除开发测试。测试仍 733（CI 等价 733/731）。 |
 
-> 版本规则：`base` 镜像上游 release，包装层修订追加 `-rN`。逐项明细见 [AGENTS.md](AGENTS.md) §5。
+> 版本规则：`base` 镜像上游 release，包装层修订追加 `-rN`。本表只保留**最近 5 个 tag**（按发布顺序），完整历史见 [AGENTS.md](AGENTS.md) §5 与本仓库 Releases。
 
 ## 致谢与许可
 
