@@ -83,6 +83,13 @@ test('findTableBreaks: 表前表后的空行、引用块内的表格不报', () 
   assert.deepEqual(findTableBreaks('| a | b |\n| :-: |\n| 1 | 2 |\n\n| 3 | 4 |\n'), []);
   // 同一张表里的多处断裂都要报出来（中间的空行不打断向上找表头）。
   assert.deepEqual(findTableBreaks('| h |\n|---|\n| 1 |\n\n| 2 |\n\n| 3 |\n'), [4, 6]);
+  // 围栏打断表格状态：围栏后另一张表的表头不能被当成上一张表的数据行。
+  const acrossFence = ['| a | b |', '|---|---|', '| 1 | 2 |', '```', 'x', '```', '| h | i | j |', '|---|---|---|', '| 1 | 2 | 3 |', '', '| 4 | 5 | 6 |', ''].join('\n');
+  assert.deepEqual(findTableBreaks(acrossFence), [10]);
+  assert.deepEqual(findRaggedRows(acrossFence), []);
+  // 围栏之后没有表头的竖线行，不得继承围栏前那张表的「在表内」状态。
+  const orphanRows = ['| a | b |', '|---|---|', '| 1 | 2 |', '```', 'x', '```', '| 9 | 9 |', '', '| 8 | 8 |', ''].join('\n');
+  assert.deepEqual(findTableBreaks(orphanRows), []);
 });
 
 test('findRaggedRows: 单元格数多于表头的行才报（GFM 会丢弃多出的单元格）', () => {
@@ -92,8 +99,12 @@ test('findRaggedRows: 单元格数多于表头的行才报（GFM 会丢弃多出
   assert.deepEqual(findRaggedRows('| a | b |\n|---|---|\n| 1 |\n'), []);
   // 竖线写成 `\|` 是转义（内容里的竖线），不算多出一格。
   assert.deepEqual(findRaggedRows('| a | b |\n|---|---|\n| `x\\|y` | 2 |\n'), []);
+  // 尾部空单元格（`| 1 | 2 ||`）在 2 列表里渲染仍是 2 格，不算多出内容。
+  assert.deepEqual(findRaggedRows('| a | b |\n|---|---|\n| 1 | 2 ||\n'), []);
   // 不在表格里的竖线行没有「表头」，不报。
   assert.deepEqual(findRaggedRows('| a | b | c |\n'), []);
+  // 表头与分隔行格数不一致 ⇒ GFM 不渲染成表格，别按表格去比。
+  assert.deepEqual(findRaggedRows('| a | b |\n|---|---|---|\n| 1 | 2 | 3 |\n'), []);
   // 围栏代码块里的也不报。
   assert.deepEqual(findRaggedRows(['```', '| a | b |', '|---|---|', '| 1 | 2 | 3 |', '```', ''].join('\n')), []);
 });

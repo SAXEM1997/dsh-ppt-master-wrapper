@@ -121,23 +121,14 @@ function cellCount(line) {
   return splitCells(line).length;
 }
 
-/** 逐行遍历，跳过围栏代码块内部（围栏里的内容不是 Markdown）。 */
-function eachLine(lines, visit) {
-  let fence = null;
-  for (let index = 0; index < lines.length; index += 1) {
-    const line = lines[index];
-    if (fence === null) {
-      const opening = fenceOpen(line);
-      if (opening !== null) {
-        fence = opening;
-        continue;
-      }
-      visit(line, index);
-      continue;
-    }
-    const closing = fenceClose(line);
-    if (closing !== null && closing[0] === fence[0] && closing.length >= fence.length) fence = null;
-  }
+/**
+ * 去掉尾部空单元格后的格数。GFM 丢弃多出的格时，尾部空格的丢失不算内容损失
+ * （`| 1 | 2 ||` 渲染出来仍是两格），所以 ragged 判定按它比。
+ */
+function trimmedCellCount(line) {
+  const cells = splitCells(line);
+  while (cells.length > 0 && cells[cells.length - 1].trim() === '') cells.pop();
+  return cells.length;
 }
 
 /**
@@ -154,9 +145,9 @@ function indentation(line) {
 }
 
 /**
- * 表格行：缩进 ≤3 空格且去掉缩进后以 `|` 开头。
+ * 表格行：缩进 ≤3 列且去掉缩进后以 `|` 开头。
  *
- * ≥4 空格在 CommonMark 里是缩进代码块，所以这类行不当表格行——否则代码块里的
+ * ≥4 列在 CommonMark 里是缩进代码块，所以这类行不当表格行——否则代码块里的
  * 「`|` 行 + 空行 + `|` 行」会被误报。
  */
 function isTableRow(line) {
@@ -186,38 +177,74 @@ function isBlank(line) {
   return line.trim() === '';
 }
 
-/** 从 `from` 起向上找最近的非空行下标，找不到返回 -1。 */
-function previousNonBlank(lines, from) {
-  for (let index = from; index >= 0; index -= 1) {
-    if (!isBlank(lines[index])) return index;
+/**
+ * 逐行分类（一次 O(n)），围栏内部与围栏标记行都记 `other`——它们既是代码，
+ * 也要打断「同一张表」的连续性，避免表格状态跨围栏泄漏。
+ *
+ * @returns {('row'|'delimiter'|'blank'|'other')[]}
+ */
+function classify(lines) {
+  const kinds = new Array(lines.length).fill('other');
+  let fence = null;
+  for (let index = 0; index < lines.length; index += 1) {
+    const line = lines[index];
+    if (fence !== null) {
+      const closing = fenceClose(line);
+      if (closing !== null && closing[0] === fence[0] && closing.length >= fence.length) fence = null;
+      continue;
+    }
+    const opening = fenceOpen(line);
+    if (opening !== null) {
+      fence = opening;
+      continue;
+    }
+    if (isBlank(line)) kinds[index] = 'blank';
+    else if (isTableRow(line)) kinds[index] = isDelimiterRow(line) ? 'delimiter' : 'row';
   }
-  return -1;
+  return kinds;
+}
+
+/** 判定 `index` 是否是「表头 + 同格数分隔行」的表头行。 */
+function startsTable(kinds, lines, index) {
+  return kinds[index] === 'row'
+    && kinds[index + 1] === 'delimiter'
+    && cellCount(lines[index]) === cellCount(lines[index + 1]);
 }
 
 /**
- * 从 `from` 起向上扫，遇到「表头 + 分隔行」才算上方是一张真表。
- *
- * 空行可穿透（同一张表里可能有多处断裂，第二处与表头之间隔着第一处）；分隔行的
- * 单元格数必须与表头一致——GFM 不渲染单元格数不匹配的「表」，按表格报就是误报。
+ * 每行是否处于某张真表之后。表格行与空行可穿透（同一张表里可能有多处断裂），
+ * 围栏与其它行会中断——这样「上方是不是表格」可以 O(1) 查。
  */
-function hasHeaderAbove(lines, from) {
-  for (let index = from; index >= 0; index -= 1) {
-    const line = lines[index];
-    if (isBlank(line)) continue;
-    if (!isTableRow(line)) return false;
-    if (!isDelimiterRow(line)) continue;
-    const header = lines[index - 1];
-    return header !== undefined && isTableRow(header) && cellCount(header) === cellCount(line);
+function markUnderTable(kinds, lines) {
+  const under = new Array(kinds.length).fill(false);
+  let current = false;
+  for (let index = 0; index < kinds.length; index += 1) {
+    const kind = kinds[index];
+    if (kind === 'other') {
+      current = false;
+    } else if (startsTable(kinds, lines, index)) {
+      current = true;
+    }
+    under[index] = current;
   }
-  return false;
+  return under;
 }
 
-/** 从 `from` 起向下找最近的非空行下标，找不到返回 -1。 */
-function nextNonBlank(lines, from) {
-  for (let index = from; index < lines.length; index += 1) {
-    if (!isBlank(lines[index])) return index;
+/** 每个下标最近的非空行下标（上/下各一份，O(n)）。 */
+function nonBlankNeighbours(kinds) {
+  const previous = new Array(kinds.length).fill(-1);
+  const next = new Array(kinds.length).fill(-1);
+  let seen = -1;
+  for (let index = 0; index < kinds.length; index += 1) {
+    previous[index] = seen;
+    if (kinds[index] !== 'blank') seen = index;
   }
-  return -1;
+  seen = -1;
+  for (let index = kinds.length - 1; index >= 0; index -= 1) {
+    next[index] = seen;
+    if (kinds[index] !== 'blank') seen = index;
+  }
+  return { previous, next };
 }
 
 /**
@@ -228,49 +255,51 @@ function nextNonBlank(lines, from) {
  */
 export function findTableBreaks(text) {
   const lines = text.split('\n');
+  const kinds = classify(lines);
+  const under = markUnderTable(kinds, lines);
+  const { previous, next } = nonBlankNeighbours(kinds);
   const breaks = [];
-  eachLine(lines, (line, index) => {
-    if (!isBlank(line)) return;
+  for (let index = 0; index < kinds.length; index += 1) {
+    if (kinds[index] !== 'blank') continue;
     // 空行串（连续多个空行）只报第一行，免得同一处刷出多条。
-    if (index > 0 && isBlank(lines[index - 1])) return;
-    const above = previousNonBlank(lines, index - 1);
-    const below = nextNonBlank(lines, index + 1);
-    if (above < 0 || below < 0) return;
-    if (!isTableRow(lines[above]) || !isTableRow(lines[below])) return;
-    if (isDelimiterRow(lines[below + 1] ?? '')) return;
-    // 上方没有表头 ⇒ 这些只是以 `|` 开头的普通文本，不是表格。
-    if (!hasHeaderAbove(lines, above)) return;
+    if (index > 0 && kinds[index - 1] === 'blank') continue;
+    const above = previous[index];
+    const below = next[index];
+    if (above < 0 || below < 0) continue;
+    if (kinds[above] !== 'row' || kinds[below] !== 'row') continue;
+    // 下方是另一张表的表头 ⇒ 合法的「两张表相邻」。
+    if (kinds[below + 1] === 'delimiter') continue;
+    if (!under[above]) continue;
     breaks.push(index + 1);
-  });
+  }
   return breaks;
 }
 
 /**
  * 表格行的单元格数**多于**表头时，多出的单元格会被 GFM 丢弃（数据静默消失）。
- * 只报「多于」：少于表头时 GFM 补空单元格，渲染仍完整。
+ * 只报「多于」：少于表头时 GFM 补空单元格，渲染仍完整；尾部空单元格不算内容。
  *
  * @param {string} text Markdown 全文。
  * @returns {number[]} 1-based 行号。
  */
 export function findRaggedRows(text) {
   const lines = text.split('\n');
+  const kinds = classify(lines);
   const ragged = [];
-  let tableWidth = null;
-  let previous = null;
-  eachLine(lines, (line, index) => {
-    if (!isTableRow(line)) {
-      tableWidth = null;
-      previous = null;
-      return;
+  let width = null;
+  for (let index = 0; index < kinds.length; index += 1) {
+    const kind = kinds[index];
+    if (kind === 'blank' || kind === 'other') {
+      width = null;
+      continue;
     }
-    if (tableWidth === null && previous !== null && isDelimiterRow(line)) {
-      tableWidth = cellCount(previous);
+    if (kind === 'delimiter') {
+      // 只有「表头 + 同格数分隔行」才定下表格宽度；不匹配的行不算表。
+      if (width === null && startsTable(kinds, lines, index - 1)) width = cellCount(lines[index - 1]);
+      continue;
     }
-    if (tableWidth !== null && !isDelimiterRow(line) && cellCount(line) > tableWidth) {
-      ragged.push(index + 1);
-    }
-    previous = line;
-  });
+    if (width !== null && trimmedCellCount(lines[index]) > width) ragged.push(index + 1);
+  }
   return ragged;
 }
 
