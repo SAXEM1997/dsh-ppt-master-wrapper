@@ -228,7 +228,7 @@ dsh-ppt-master-wrapper/
 ├── lib/                              # client half / tools / venv / skill provider / scope
 ├── skills/ppt-master/                # ★ upstream vendor tree (byte-for-byte)
 ├── scripts/                          # sync-upstream / verify-plugin / check-dsh-compat
-├── tests/                            # full node:test suite (783 cases)
+├── tests/                            # full node:test suite (787 cases)
 ├── docs/superpowers/                 # design & plan documents (development history)
 ├── .github/                          # CI and issue/PR templates
 └── README / AGENTS.md / CONTRIBUTING.md / NOTICE / LICENSE
@@ -242,7 +242,7 @@ dsh-ppt-master-wrapper/
 
 ```bash
 node scripts/check-dsh-compat.mjs     # contract check: spec §7.7 six (+⑦) design-precondition probes
-node --test tests/*.test.mjs          # full suite (783/781 CI-equivalent, 2 declared skips; a real-SDK machine adds 11 environment failures, signature in AGENTS §4; with `~/.ppt-master/.env` present, one more — `envFileExists`)
+node --test tests/*.test.mjs          # full suite (787/785 CI-equivalent, 2 declared skips; a real-SDK machine adds 11 environment failures, signature in AGENTS §4; with `~/.ppt-master/.env` present, one more — `envFileExists`)
 node scripts/verify-plugin.mjs --upstream .upstream/refs/tags/<ref>@<sha>   # integrity check (needs the cache dir)
 ```
 
