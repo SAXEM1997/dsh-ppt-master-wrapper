@@ -23,11 +23,19 @@
  * 下方再下一行**不是**分隔行（`|---|`）——后者说明这是另一张表的表头，属合法的
  * 「两张表相邻」。
  *
- * 已知限制（都是**漏报**，不会误报）：
+ * 只报**确实是表格**的断裂：空行上方连续的 `|` 行里必须出现过分隔行（`|---|`），
+ * 否则那些只是以 `|` 开头的普通文本。
+ *
+ * 已知漏报（不会触发误报，但会漏掉真实断裂）：
  * - 引用块内的表格（`> | a |`）不扫——行首是 `>` 而非 `|`；
- * - 缩进 ≥4 空格的 `|` 行按缩进代码块处理，不当表格行（列表项内相对缩进未建模）；
- * - 围栏代码块按 CommonMark 识别：闭合围栏只能带空白，故 ```` ```js ```` 不会关掉
- *   一个 ``` 围栏。
+ * - 省略首尾竖线的 GFM 表格（`a | b` / `--- | ---`）不扫——行首不是 `|`；
+ * - 缩进 ≥4 列（含一个制表符）的 `|` 行按缩进代码块处理，不作为表格行（列表项内
+ *   的相对缩进未建模）；
+ * - 围栏代码块按 CommonMark 识别：前导缩进不用制表符，闭合围栏其后只能是空白，
+ *   故 ` ```js ` 不会关掉一个 ``` 围栏。
+ *
+ * 已知不建模的边界（可能误报）：HTML 块（`<pre>`、`<!-- -->` 等）里的文本按普通
+ * 行处理——若其中出现「`|` 行 + 空行 + `|` 行」且上方有分隔行，会被当成表格断裂。
  *
  * @module dsh-ppt-master-wrapper/scripts/check-docs
  */
@@ -44,14 +52,23 @@ const AUTHORED_DIRS = Object.freeze(['docs', '.github']);
 
 /** 分隔行：每个单元格都是 `-`、`:-`、`-:` 或 `:-:`（至少一个 `-`）。 */
 export function isDelimiterRow(line) {
+  // 必须真的含竖线：单独一行的 `---` 是 setext 下划线/分隔线，不是表格分隔行。
+  if (!line.includes('|')) return false;
   const cells = line.trim().replace(/^\|/, '').replace(/\|$/, '').split('|');
   return cells.length > 0 && cells.every((cell) => /^\s*:?-+:?\s*$/.test(cell));
 }
 
-/** 行首缩进的宽度（空格与制表符都按 1 计）。 */
+/**
+ * 行首缩进的宽度：空格记 1，制表符按 CommonMark 的规则进到下一个 4 的倍数。
+ */
 function indentation(line) {
-  const match = /^[ \t]*/.exec(line);
-  return match === null ? 0 : match[0].length;
+  let width = 0;
+  for (const char of line) {
+    if (char === ' ') width += 1;
+    else if (char === '\t') width += 4 - (width % 4);
+    else break;
+  }
+  return width;
 }
 
 /**
@@ -66,13 +83,13 @@ function isTableRow(line) {
 
 /** 开围栏：最多 3 个前导空格 + 至少 3 个 ` 或 `~`（后面可以跟 info string）。 */
 function fenceOpen(line) {
-  const match = /^\s{0,3}(`{3,}|~{3,})/.exec(line);
+  const match = /^ {0,3}(`{3,}|~{3,})/.exec(line);
   return match === null ? null : match[1];
 }
 
 /** 闭围栏：同样形态，但**其后只能是空白**（带 info string 的不是闭合围栏）。 */
 function fenceClose(line) {
-  const match = /^\s{0,3}(`{3,}|~{3,})\s*$/.exec(line);
+  const match = /^ {0,3}(`{3,}|~{3,})\s*$/.exec(line);
   return match === null ? null : match[1];
 }
 
@@ -86,6 +103,14 @@ function previousNonBlank(lines, from) {
     if (!isBlank(lines[index])) return index;
   }
   return -1;
+}
+
+/** 从 `from` 起向上扫连续的表格行，其中出现过分隔行才算「这是一张表」。 */
+function hasDelimiterAbove(lines, from) {
+  for (let index = from; index >= 0 && isTableRow(lines[index]); index -= 1) {
+    if (isDelimiterRow(lines[index])) return true;
+  }
+  return false;
 }
 
 /** 从 `from` 起向下找最近的非空行下标，找不到返回 -1。 */
@@ -129,6 +154,8 @@ export function findTableBreaks(text) {
     if (above < 0 || below < 0) continue;
     if (!isTableRow(lines[above]) || !isTableRow(lines[below])) continue;
     if (isDelimiterRow(lines[below + 1] ?? '')) continue;
+    // 上方没有分隔行 ⇒ 这些只是以 `|` 开头的普通文本，不是表格。
+    if (!hasDelimiterAbove(lines, above)) continue;
     breaks.push(index + 1);
   }
   return breaks;
@@ -157,9 +184,18 @@ function walk(dirPath) {
   for (const entry of readdirSync(dirPath, { withFileTypes: true })) {
     const full = join(dirPath, entry.name);
     if (entry.isDirectory()) found.push(...walk(full));
-    else if (entry.name.endsWith('.md') && statSync(full).isFile()) found.push(full);
+    else if (entry.name.endsWith('.md') && isFile(full)) found.push(full);
   }
   return found;
+}
+
+/** 跟随符号链接判断是否普通文件；悬空链接等异常一律当作"不是文件"。 */
+function isFile(filePath) {
+  try {
+    return statSync(filePath).isFile();
+  } catch {
+    return false;
+  }
 }
 
 /**
@@ -210,8 +246,8 @@ function main() {
     console.log(USAGE);
     return;
   }
-  if (!existsSync(parsed.root)) {
-    console.error(`目录不存在: ${parsed.root}\n${USAGE}`);
+  if (!existsSync(parsed.root) || !statSync(parsed.root).isDirectory()) {
+    console.error(`不是目录: ${parsed.root}\n${USAGE}`);
     process.exit(2);
   }
   const broken = findBrokenTables(parsed.root);

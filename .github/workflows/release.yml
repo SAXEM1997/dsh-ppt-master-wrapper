@@ -43,7 +43,8 @@ concurrency:
 jobs:
   release:
     runs-on: ubuntu-latest
-    timeout-minutes: 40
+    # 校验步骤最坏要等约 20 分钟，加上门禁/测试/打包/发布，40 分钟余量不够。
+    timeout-minutes: 60
     steps:
       - name: Resolve the version and the ref to check out
         id: v
@@ -253,9 +254,9 @@ jobs:
           NAME="dsh-ppt-master-wrapper"
           VERSION="${{ steps.v.outputs.version }}"
           LOCAL="${{ steps.pack.outputs.file }}"
-          # npm 的发布后处理可能比"几分钟"更久（v6.10.1-r1 实测 ~13 分钟才可下载），
-          # 窗口给到 40×30s = 20 分钟；超时前把最后一次 npm 的错误打出来，别只留一句
-          # "not downloadable yet"。
+          # npm 的发布后处理可能比"几分钟"更久（v6.10.1-r1 实测 ~13 分钟才可下载）。
+          # 40 次尝试、前 39 次之间各等 30s ⇒ 窗口约 19.5 分钟，末次尝试后不再等待。
+          # 放弃时把最后一次 npm 的错误原样打出来，别只留一句 "not downloadable yet"。
           LAST=""
           for attempt in $(seq 1 40); do
             rm -rf "$RUNNER_TEMP/registry" "$RUNNER_TEMP/reg-x" "$RUNNER_TEMP/local-x"
