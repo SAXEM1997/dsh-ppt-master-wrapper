@@ -15,13 +15,19 @@
  * 渲染出来是「一张 1 行的表 + 两行游离文本」——GitHub、npm 包页、编辑器预览都一样。
  * 这类断裂只有在渲染后才发现，源代码里看着仍是整齐的两行，所以放到测试里守。
  *
- * 只扫**我们自己写的、会被渲染的**文档：根目录四份 + `docs/**` + `.github/**`。
+ * 扫描面：根目录所有 `*.md`（新增文档自动纳入）+ `docs/**` + `.github/**`。
  * `skills/**` 是 vendor 面（逐字节一致，不归本仓库排版管辖），`tests/fixtures/**`
  * 刻意存放任意形态的样本，两者都不扫。
  *
- * 判定：空行的上一行与下一行都是表格行、且下下行**不是**分隔行（`|---|`）——
- * 下下行是分隔行说明这是另一张表的表头，属于合法的「两张表相邻」。
- * 围栏代码块（``` / ~~~）内的 `|` 行一律跳过。
+ * 判定：空行串的第一个空行，其上方最近的非空行与下方最近的非空行都是表格行，且
+ * 下方再下一行**不是**分隔行（`|---|`）——后者说明这是另一张表的表头，属合法的
+ * 「两张表相邻」。
+ *
+ * 已知限制（都是**漏报**，不会误报）：
+ * - 引用块内的表格（`> | a |`）不扫——行首是 `>` 而非 `|`；
+ * - 缩进 ≥4 空格的 `|` 行按缩进代码块处理，不当表格行（列表项内相对缩进未建模）；
+ * - 围栏代码块按 CommonMark 识别：闭合围栏只能带空白，故 ```` ```js ```` 不会关掉
+ *   一个 ``` 围栏。
  *
  * @module dsh-ppt-master-wrapper/scripts/check-docs
  */
@@ -33,11 +39,8 @@ import { fileURLToPath } from 'node:url';
 /** 仓库根——以**模块位置**定位（scripts/ 的上一级），与 cwd 无关。 */
 export const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 
-/** 根目录下会被渲染的文档（缺一不可，新增请同步这里）。 */
-export const AUTHORED_FILES = Object.freeze(['README.md', 'README.en.md', 'AGENTS.md', 'CONTRIBUTING.md']);
-
-/** 递归扫描的文档目录。 */
-export const AUTHORED_DIRS = Object.freeze(['docs', '.github']);
+/** 递归扫描的文档目录（根目录的 `*.md` 另行自动收集）。 */
+const AUTHORED_DIRS = Object.freeze(['docs', '.github']);
 
 /** 分隔行：每个单元格都是 `-`、`:-`、`-:` 或 `:-:`（至少一个 `-`）。 */
 export function isDelimiterRow(line) {
@@ -45,19 +48,56 @@ export function isDelimiterRow(line) {
   return cells.length > 0 && cells.every((cell) => /^\s*:?-+:?\s*$/.test(cell));
 }
 
-/** 表格行：去掉缩进后以 `|` 开头（`> |` 这类引用内的表格不算，见限制说明）。 */
-function isTableRow(line) {
-  return line.trimStart().startsWith('|');
+/** 行首缩进的宽度（空格与制表符都按 1 计）。 */
+function indentation(line) {
+  const match = /^[ \t]*/.exec(line);
+  return match === null ? 0 : match[0].length;
 }
 
-/** 围栏开/闭：最多 3 个前导空格 + 至少 3 个 ` 或 ~。 */
-function fenceMarker(line) {
+/**
+ * 表格行：缩进 ≤3 空格且去掉缩进后以 `|` 开头。
+ *
+ * ≥4 空格在 CommonMark 里是缩进代码块，所以这类行不当表格行——否则代码块里的
+ * 「`|` 行 + 空行 + `|` 行」会被误报。
+ */
+function isTableRow(line) {
+  return indentation(line) <= 3 && line.trimStart().startsWith('|');
+}
+
+/** 开围栏：最多 3 个前导空格 + 至少 3 个 ` 或 `~`（后面可以跟 info string）。 */
+function fenceOpen(line) {
   const match = /^\s{0,3}(`{3,}|~{3,})/.exec(line);
   return match === null ? null : match[1];
 }
 
+/** 闭围栏：同样形态，但**其后只能是空白**（带 info string 的不是闭合围栏）。 */
+function fenceClose(line) {
+  const match = /^\s{0,3}(`{3,}|~{3,})\s*$/.exec(line);
+  return match === null ? null : match[1];
+}
+
+function isBlank(line) {
+  return line.trim() === '';
+}
+
+/** 从 `from` 起向上找最近的非空行下标，找不到返回 -1。 */
+function previousNonBlank(lines, from) {
+  for (let index = from; index >= 0; index -= 1) {
+    if (!isBlank(lines[index])) return index;
+  }
+  return -1;
+}
+
+/** 从 `from` 起向下找最近的非空行下标，找不到返回 -1。 */
+function nextNonBlank(lines, from) {
+  for (let index = from; index < lines.length; index += 1) {
+    if (!isBlank(lines[index])) return index;
+  }
+  return -1;
+}
+
 /**
- * 返回**表格体内空行**的 1-based 行号。
+ * 返回**表格体内空行串首行**的 1-based 行号。
  *
  * @param {string} text Markdown 全文。
  * @returns {number[]}
@@ -67,18 +107,28 @@ export function findTableBreaks(text) {
   const breaks = [];
   let fence = null;
   for (let index = 0; index < lines.length; index += 1) {
-    const marker = fenceMarker(lines[index]);
-    if (marker !== null) {
-      if (fence === null) fence = marker;
-      else if (marker[0] === fence[0] && marker.length >= fence.length) fence = null;
+    const line = lines[index];
+    if (fence === null) {
+      const opening = fenceOpen(line);
+      if (opening !== null) {
+        fence = opening;
+        continue;
+      }
+    } else {
+      const closing = fenceClose(line);
+      if (closing !== null && closing[0] === fence[0] && closing.length >= fence.length) {
+        fence = null;
+      }
       continue;
     }
-    if (fence !== null) continue;
-    if (lines[index].trim() !== '') continue;
-    const previous = lines[index - 1] ?? '';
-    const next = lines[index + 1] ?? '';
-    if (!isTableRow(previous) || !isTableRow(next)) continue;
-    if (isDelimiterRow(lines[index + 2] ?? '')) continue;
+    if (!isBlank(line)) continue;
+    // 空行串（连续多个空行）只报第一行，免得同一处刷出多条。
+    if (index > 0 && isBlank(lines[index - 1])) continue;
+    const above = previousNonBlank(lines, index - 1);
+    const below = nextNonBlank(lines, index + 1);
+    if (above < 0 || below < 0) continue;
+    if (!isTableRow(lines[above]) || !isTableRow(lines[below])) continue;
+    if (isDelimiterRow(lines[below + 1] ?? '')) continue;
     breaks.push(index + 1);
   }
   return breaks;
@@ -90,16 +140,14 @@ export function findTableBreaks(text) {
  * @param {string} [root] 仓库根（缺省 `REPO_ROOT`）。
  * @returns {string[]}
  */
-export function authoredMarkdown(root = REPO_ROOT) {
+function authoredMarkdown(root = REPO_ROOT) {
   const files = [];
-  for (const name of AUTHORED_FILES) {
-    const full = join(root, name);
-    if (existsSync(full)) files.push(full);
+  for (const entry of readdirSync(root, { withFileTypes: true })) {
+    if (entry.isFile() && entry.name.endsWith('.md')) files.push(join(root, entry.name));
   }
   for (const dir of AUTHORED_DIRS) {
     const base = join(root, dir);
-    if (!existsSync(base)) continue;
-    for (const file of walk(base)) files.push(file);
+    if (existsSync(base)) files.push(...walk(base));
   }
   return files.sort((left, right) => (left < right ? -1 : left > right ? 1 : 0));
 }
@@ -108,11 +156,8 @@ function walk(dirPath) {
   const found = [];
   for (const entry of readdirSync(dirPath, { withFileTypes: true })) {
     const full = join(dirPath, entry.name);
-    if (entry.isDirectory()) {
-      found.push(...walk(full));
-    } else if (entry.name.endsWith('.md') && statSync(full).isFile()) {
-      found.push(full);
-    }
+    if (entry.isDirectory()) found.push(...walk(full));
+    else if (entry.name.endsWith('.md') && statSync(full).isFile()) found.push(full);
   }
   return found;
 }
@@ -134,25 +179,29 @@ export function findBrokenTables(root = REPO_ROOT) {
 
 const USAGE = '用法: node scripts/check-docs.mjs [--root <dir>]';
 
-function parseArgs(argv) {
-  const parsed = { root: REPO_ROOT, help: false, error: null };
+/**
+ * @param {string[]} argv
+ * @returns {{ root: string, help: boolean, error: string|null }}
+ */
+export function parseArgs(argv) {
+  const options = { root: REPO_ROOT, help: false, error: null };
   for (let index = 0; index < argv.length; index += 1) {
     const arg = argv[index];
-    if (arg === '--help' || arg === '-h') parsed.help = true;
-    else if (arg === '--root') {
+    if (arg === '--root') {
       const value = argv[index + 1];
-      if (value === undefined || value.startsWith('-')) parsed.error = '--root 需要一个目录参数';
-      else {
-        parsed.root = resolve(value);
-        index += 1;
-      }
-    } else parsed.error = `未知参数: ${arg}`;
+      if (value === undefined || value.startsWith('--')) return { ...options, error: '--root 需要一个目录参数' };
+      options.root = resolve(value);
+      index += 1;
+      continue;
+    }
+    if (arg === '--help' || arg === '-h') return { ...options, help: true };
+    return { ...options, error: `未知参数: ${arg}` };
   }
-  return parsed;
+  return options;
 }
 
-function main(argv = process.argv.slice(2)) {
-  const parsed = parseArgs(argv);
+function main() {
+  const parsed = parseArgs(process.argv.slice(2));
   if (parsed.error !== null) {
     console.error(`${parsed.error}\n${USAGE}`);
     process.exit(2);
