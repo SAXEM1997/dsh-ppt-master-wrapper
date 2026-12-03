@@ -32,7 +32,8 @@
  *
  * 已知漏报（不会触发误报，但会漏掉真实断裂）：
  * - 引用块内的表格（`> | a |`）不扫——行首是 `>` 而非 `|`；
- * - 省略首尾竖线的 GFM 表格（`a | b` / `--- | ---`）不扫——行首不是 `|`；
+ * - 表格行省略首尾竖线（`a | b`）不扫——行首不是 `|`；分隔行省略前导竖线
+ *   （`--- | ---`）仍识别（否则相邻两表会被误报成一张表的断裂）；
  * - 列表项内缩进 ≥4 列的真表格会被当成缩进代码块，不扫；
  * - 围栏代码块按 CommonMark 识别：开围栏的前导缩进只认空格、反引号围栏的 info
  *   string 不得再含反引号，闭合围栏其后只能是空白。
@@ -200,13 +201,19 @@ function classify(lines) {
     }
     if (isBlank(line)) kinds[index] = 'blank';
     else if (isTableRow(line)) kinds[index] = isDelimiterRow(line) ? 'delimiter' : 'row';
+    // GFM 允许分隔行省略前导竖线（`--- | ---`）：它不是表格行，但仍是分隔行。
+    else if (isDelimiterRow(line)) kinds[index] = 'delimiter';
   }
   return kinds;
 }
 
 /** 判定 `index` 是否是「表头 + 同格数分隔行」的表头行。 */
+function isTableLine(kind) {
+  return kind === 'row' || kind === 'delimiter';
+}
+
 function startsTable(kinds, lines, index) {
-  return kinds[index] === 'row'
+  return isTableLine(kinds[index])
     && kinds[index + 1] === 'delimiter'
     && cellCount(lines[index]) === cellCount(lines[index + 1]);
 }
@@ -224,6 +231,9 @@ function markUnderTable(kinds, lines) {
       current = false;
     } else if (startsTable(kinds, lines, index)) {
       current = true;
+    } else if (kind === 'delimiter' && !startsTable(kinds, lines, index - 1)) {
+      // 格数不匹配的分隔行不构成表格：别让它把「在表内」的状态带下去。
+      current = false;
     }
     under[index] = current;
   }
@@ -266,7 +276,7 @@ export function findTableBreaks(text) {
     const above = previous[index];
     const below = next[index];
     if (above < 0 || below < 0) continue;
-    if (kinds[above] !== 'row' || kinds[below] !== 'row') continue;
+    if (!isTableLine(kinds[above]) || !isTableLine(kinds[below])) continue;
     // 下方是另一张表的表头 ⇒ 合法的「两张表相邻」。
     if (kinds[below + 1] === 'delimiter') continue;
     if (!under[above]) continue;

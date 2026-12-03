@@ -90,6 +90,15 @@ test('findTableBreaks: 表前表后的空行、引用块内的表格不报', () 
   // 围栏之后没有表头的竖线行，不得继承围栏前那张表的「在表内」状态。
   const orphanRows = ['| a | b |', '|---|---|', '| 1 | 2 |', '```', 'x', '```', '| 9 | 9 |', '', '| 8 | 8 |', ''].join('\n');
   assert.deepEqual(findTableBreaks(orphanRows), []);
+
+  // GFM 允许分隔行省略前导竖线：两张表相邻仍放行（GitHub 渲染为两张表）。
+  assert.deepEqual(findTableBreaks(['| a | b |', '|---|---|', '| 1 | 2 |', '', '| c | d |', '--- | ---', '| 3 | 4 |'].join('\n')), []);
+  // 分隔行后直接空行：表头区被切断，其后的数据行脱离表头。
+  assert.deepEqual(findTableBreaks(['| a | b |', '|---|---|', '', '| 1 | 2 |'].join('\n')), [3]);
+  // 格数不匹配的分隔行不构成表格，也不得延续上一张表的「在表内」状态。
+  assert.deepEqual(findTableBreaks(['| a | b |', '|---|---|', '| 1 | 2 |', '', '| c | d |', '|---|', '| 3 | 4 |', '', '| 5 | 6 |'].join('\n')), []);
+  // 分隔行形态的表头（`|---|---|` 打头）GitHub 仍渲染成表格，其断裂照报。
+  assert.deepEqual(findTableBreaks(['|---|---|', '|---|---|', '| 1 | 2 |', '', '| 3 | 4 |'].join('\n')), [4]);
 });
 
 test('findRaggedRows: 单元格数多于表头的行才报（GFM 会丢弃多出的单元格）', () => {
