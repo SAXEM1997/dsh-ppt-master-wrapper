@@ -12,7 +12,7 @@ node_modules/
 *.log
 *.tmp
 # 临时工作目录（agent 抓取的 CI 日志、临时 body 等；曾被误提交过一次）
-.tmp-*/
+/.tmp-*/
 .specpowers/
 skills/ppt-master/templates/local/
 

@@ -272,7 +272,7 @@ jobs:
               exit 0
             fi
             echo "attempt $attempt: tarball not downloadable yet"
-            sleep 30
+            if [ "$attempt" -lt 40 ]; then sleep 30; fi
           done
           echo "::error::$NAME@$VERSION never became downloadable"
           printf '%s\n' "$LAST"
