@@ -100,7 +100,7 @@
 |---|---|---|
 | `node --test tests/*.test.mjs` | 全套（目录参数在 Node 22 失效，必须 glob） | 792 tests / 790 pass / 0 fail / 2 skip（无宿主 SDK、以默认 stub 树补齐依赖时；CI 即此形态——skip 判据是 stub 未导出 assertSupportedJsonSchema）。**本机直接跑（不注入 stub 树）当前红 11 条**，签名是 `@deepseek-ai/dsh-tools` 动态导入失败（profile 树缺 peer `@deepseek-ai/dsh-error`）——在 main 的干净 worktree 上同样红，属环境问题，见下方 compat 行。**例外**：本机存在 `~/.ppt-master/.env` 时 `setup_deps` 的 `envFileExists` 用例会额外红一条（与 SDK 无关，CI 无该文件） |
 | `node scripts/check-dsh-compat.mjs` | 对照已装 DSH SDK 的契约检查（§7.7 六项 + §7.7⑦ 工具可见范围契约） | OK、warnings 0。**profile 树缺 peer 依赖时本机会失败**（实测 `dsh-llm` 的 peerDependency `@deepseek-ai/dsh-error` 未提升 ⇒ `SDK 包 @deepseek-ai/dsh-tools 动态导入失败`）；那是环境问题不是回归，改用宿主自带树 `--dsh-modules /npm-global/lib/node_modules/@deepseek-ai/dsh/node_modules`（该树缺 `superpowers-dsh`，故 warnings 1） |
-| `node scripts/check-docs.mjs` | 文档表格体检：① 表格体内空行（GitHub/npm 渲染成多张残表）；② 表格行的单元格数多于表头（多出的单元格被静默丢弃）。扫根目录 `*.md` + `docs/**` + `.github/**`。已知漏报：引用块内、表格行省略竖线、列表项内缩进 ≥4 列的真表格；已知边界：HTML 块内的竖线行可能误报 | exit 0（当前干净）；`--root <dir>` 供测试与排障；退出码 0/1/2 |
+| `node scripts/check-docs.mjs` | 文档表格体检：① 表格体内空行（GitHub/npm 渲染成多张残表）；② 表格行的单元格数多于表头（多出的单元格被静默丢弃）。扫根目录 `*.md` + `docs/**` + `.github/**`。已知漏报：引用块内、表格行省略竖线、列表项内缩进 ≥4 列的真表格；已知边界：HTML 块内、格数不匹配的假表之后的竖线行可能误报 | exit 0（当前干净）；`--root <dir>` 供测试与排障；退出码 0/1/2 |
 | `node scripts/verify-plugin.mjs --upstream .upstream/refs/tags/<ref>@<sha>` | 完整性 + provider/工具面校验 | 需显式 `--upstream`（缺省 fail-loud exit 1） |
 
 - **2 条 skip 的原因**：`@deepseek-ai/dsh-tools` 经**包自身**解析不可达（本包零依赖，

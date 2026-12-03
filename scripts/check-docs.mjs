@@ -38,6 +38,8 @@
  * - 围栏代码块按 CommonMark 识别：开围栏的前导缩进只认空格、反引号围栏的 info
  *   string 不得再含反引号，闭合围栏其后只能是空白。
  *
+ * 已知边界（可能误报）：格数不匹配的分隔行之后若还有竖线行，可能仍被当成表格。
+ *
  * 已知不建模的边界（可能误报）：HTML 块（`<pre>`、`<!-- -->` 等）里的文本按普通
  * 行处理——若其中出现「`|` 行 + 空行 + `|` 行」且上方有表头与分隔行，会被当成断裂。
  *
@@ -225,15 +227,23 @@ function startsTable(kinds, lines, index) {
 function markUnderTable(kinds, lines) {
   const under = new Array(kinds.length).fill(false);
   let current = false;
+  // 当前「块」（上一处空行之后）里是否已经出现过表头：块内没有表头的分隔行是普通
+  // 文本，不能让它把状态续下去（否则一张格数不匹配的假表会污染后面的竖线行）。
+  let blockHasTable = false;
   for (let index = 0; index < kinds.length; index += 1) {
     const kind = kinds[index];
+    if (kind === 'blank' || kind === 'other') blockHasTable = false;
     if (kind === 'other') {
       current = false;
-    } else if (startsTable(kinds, lines, index)) {
+      continue;
+    }
+    if (startsTable(kinds, lines, index)) {
       current = true;
-    } else if (kind === 'delimiter' && !startsTable(kinds, lines, index - 1)) {
-      // 格数不匹配的分隔行不构成表格：别让它把「在表内」的状态带下去。
-      current = false;
+      blockHasTable = true;
+    } else if (kind === 'delimiter') {
+      // 表头 + 分隔行之外的分隔行形态：块内已有真表时它只是一行数据（内容为 `---`），
+      // 块内没有真表时它是普通文本，表格状态到此为止。
+      if (!blockHasTable) current = false;
     }
     under[index] = current;
   }
@@ -276,7 +286,9 @@ export function findTableBreaks(text) {
     const above = previous[index];
     const below = next[index];
     if (above < 0 || below < 0) continue;
-    if (!isTableLine(kinds[above]) || !isTableLine(kinds[below])) continue;
+    // 上方可以是数据行或表头尾部的分隔行；空行下方只可能是数据行——分隔行形态在
+    // 空行之后不是表格的一部分（它只能是普通文本或下一张表的残片）。
+    if (!isTableLine(kinds[above]) || kinds[below] !== 'row') continue;
     // 下方是另一张表的表头 ⇒ 合法的「两张表相邻」。
     if (kinds[below + 1] === 'delimiter') continue;
     if (!under[above]) continue;
