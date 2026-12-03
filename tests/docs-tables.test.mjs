@@ -7,7 +7,7 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 
-import { findBrokenTables, findTableBreaks, isDelimiterRow, parseArgs } from '../scripts/check-docs.mjs';
+import { findDocIssues, findRaggedRows, findTableBreaks, isDelimiterRow, parseArgs } from '../scripts/check-docs.mjs';
 
 const run = promisify(execFile);
 const SCRIPT = join(dirname(fileURLToPath(import.meta.url)), '..', 'scripts', 'check-docs.mjs');
@@ -41,17 +41,27 @@ test('findTableBreaks: 连续多个空行按一处报（报空行串首行）', 
 });
 
 test('findTableBreaks: 代码块与缩进代码内的「|」行不误报', () => {
-  assert.deepEqual(findTableBreaks('说明\n\n```\n| a |\n\n| b |\n```\n'), [], '围栏里的竖线行不属于表格');
-  assert.deepEqual(findTableBreaks('~~~\n| a |\n\n| b |\n~~~\n'), []);
-  // 闭合围栏其后只能是空白（CommonMark）：```js 不能关掉 ``` 围栏，故其后两张表不被
-  // 当成「断开」，而误当闭合时会报出第 5 行。
-  const infoFence = ['```md', '| a |', '```js', '| b |', '', '| c |', '```', ''].join('\n');
+  // 围栏里的表格形态（带表头与分隔行）整体都在围栏内：去掉围栏识别就会报出空行所在的第 6 行。
+  assert.deepEqual(
+    findTableBreaks(['```', '| h |', '|---|', '| 1 |', '', '| 2 |', '```', ''].join('\n')),
+    [],
+    '围栏里的竖线行不属于表格',
+  );
+  assert.deepEqual(
+    findTableBreaks(['~~~', '| h |', '|---|', '| 1 |', '', '| 2 |', '~~~', ''].join('\n')),
+    [],
+  );
+  // 闭合围栏其后只能是空白（CommonMark）：```js 不能关掉 ``` 围栏。若误当闭合，
+  // 围栏内的「| h |/|---|/| 1 | + 空行 + | 2 |」就会在第 6 行报出。
+  const infoFence = ['```md', '```js', '| h |', '|---|', '| 1 |', '', '| 2 |', '```', ''].join('\n');
   assert.deepEqual(findTableBreaks(infoFence), [], '```js 不是闭合围栏');
-  // 制表符缩进 = 4 列 ⇒ 是缩进代码，不是围栏，因此它不会把后面的真断裂吞掉。
+  // 反引号围栏的 info string 含反引号 ⇒ 整行不是围栏，其后的表格照常体检（第 5 行）。
+  assert.deepEqual(findTableBreaks(['``` a `b`', '| h |', '|---|', '| 1 |', '', '| 2 |', ''].join('\n')), [5]);
+  // 制表符缩进 = 4 列 ⇒ 不是围栏（围栏前导缩进只认空格），故不会吞掉后面的真断裂。
   assert.deepEqual(findTableBreaks(['\t```', '| h |', '|---|', '| a |', '', '| b |', ''].join('\n')), [5]);
-  // ≥4 空格缩进（或一个制表符，按 4 列算）是缩进代码块。
-  assert.deepEqual(findTableBreaks('text\n\n    | a |\n\n    | b |\n'), []);
-  assert.deepEqual(findTableBreaks('\t| a |\n\n\t| b |\n'), [], '制表符缩进按 4 列算');
+  // ≥4 空格缩进（或一个制表符，按 4 列算）是缩进代码块：不报。
+  assert.deepEqual(findTableBreaks('text\n\n    | h |\n    |---|\n    | 1 |\n\n    | 2 |\n'), []);
+  assert.deepEqual(findTableBreaks('\t| h |\n\t|---|\n\t| 1 |\n\n\t| 2 |\n'), [], '制表符缩进按 4 列算');
 });
 
 test('findTableBreaks: CRLF 与 ≤3 空格缩进照常识别', () => {
@@ -69,14 +79,31 @@ test('findTableBreaks: 表前表后的空行、引用块内的表格不报', () 
   assert.deepEqual(findTableBreaks('| x |\n\n| y |\n'), []);
   // 单独一行的 `---` 是分隔线/setext 下划线，不是表格分隔行，不能用来"放行"断裂。
   assert.deepEqual(findTableBreaks('| h |\n|---|\n| 1 |\n\n| 2 |\n---\n'), [4]);
+  // 分隔行与表头的单元格数不一致的「表」在 GFM 里不成立，按表格报就是误报。
+  assert.deepEqual(findTableBreaks('| a | b |\n| :-: |\n| 1 | 2 |\n\n| 3 | 4 |\n'), []);
+  // 同一张表里的多处断裂都要报出来（中间的空行不打断向上找表头）。
+  assert.deepEqual(findTableBreaks('| h |\n|---|\n| 1 |\n\n| 2 |\n\n| 3 |\n'), [4, 6]);
 });
 
-test('仓库现存文档没有表格体内空行（根目录 *.md + docs/** + .github/**）', () => {
-  const broken = findBrokenTables();
+test('findRaggedRows: 单元格数多于表头的行才报（GFM 会丢弃多出的单元格）', () => {
+  // 表头 2 格、数据行 3 格 ⇒ 第 3 格会被丢弃。
+  assert.deepEqual(findRaggedRows('| a | b |\n|---|---|\n| 1 | 2 | 3 |\n'), [3]);
+  // 少于表头：GFM 补空单元格，渲染完整，不报。
+  assert.deepEqual(findRaggedRows('| a | b |\n|---|---|\n| 1 |\n'), []);
+  // 竖线写成 `\|` 是转义（内容里的竖线），不算多出一格。
+  assert.deepEqual(findRaggedRows('| a | b |\n|---|---|\n| `x\\|y` | 2 |\n'), []);
+  // 不在表格里的竖线行没有「表头」，不报。
+  assert.deepEqual(findRaggedRows('| a | b | c |\n'), []);
+  // 围栏代码块里的也不报。
+  assert.deepEqual(findRaggedRows(['```', '| a | b |', '|---|---|', '| 1 | 2 | 3 |', '```', ''].join('\n')), []);
+});
+
+test('仓库现存文档没有表格问题（根目录 *.md + docs/** + .github/**）', () => {
+  const issues = findDocIssues();
   assert.deepEqual(
-    broken.map((entry) => `${entry.file}:${entry.lines.join(',')}`),
+    issues.map((entry) => `${entry.file}: breaks=${entry.breaks.join(',')} ragged=${entry.ragged.join(',')}`),
     [],
-    '表格体内的空行会在 GitHub/npm 渲染时把表切成几张残表；删掉空行或给后一张表补表头',
+    '表格体内的空行会把表切成残表；单元格数多于表头会让 GitHub 丢弃内容',
   );
 });
 
@@ -119,6 +146,20 @@ test('CLI: 干净退出 0，发现断裂退出 1 并打印文件与行号，参�
     const notDir = await runScript(['--root', join(root, 'README.md')]);
     assert.equal(notDir.code, 2);
     assert.match(notDir.stderr, /不是目录/);
+
+    // 第二类问题：单元格数多于表头，也要报出来（行 3）。
+    writeFileSync(join(root, 'docs', 'x.md'), '| a | b |\n|---|---|\n| 1 | 2 | 3 |\n');
+    const ragged = await runScript(['--root', root]);
+    assert.equal(ragged.code, 1);
+    assert.match(ragged.stderr, /docs[/\\]x\.md: 3/);
+    assert.match(ragged.stderr, /多出的单元格/);
+
+    // 扫描面里有个「该是目录却是文件」的条目 ⇒ 读取失败按 2 退出，不能报成 0 或 1。
+    rmSync(join(root, 'docs'), { recursive: true, force: true });
+    writeFileSync(join(root, 'docs'), 'not a directory');
+    const unreadable = await runScript(['--root', root]);
+    assert.equal(unreadable.code, 2);
+    assert.match(unreadable.stderr, /读取失败/);
 
     const usage = await runScript(['--nope']);
     assert.equal(usage.code, 2);
