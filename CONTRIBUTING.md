@@ -31,7 +31,7 @@ node scripts/check-dsh-compat.mjs
 
 # 3) vendor 树字节比对（上游完整性；--upstream 取 .upstream/ 缓存目录名 <ref>@<sha>，
 #    必须与当前 vendor 版本一致——拿旧 ref 比对会整片报字节不符）
-node scripts/verify-plugin.mjs --upstream .upstream/refs/tags/v6.10.0@d8f704bc8c1552d53a8769b55d1eecd22c782042
+node scripts/verify-plugin.mjs --upstream .upstream/refs/tags/v6.11.0@f2f03da8f81bea8eec6ab680809fcf106cb20041
 ```
 
 > 环境前置：`@deepseek-ai/schemastery` 须可由宿主 profile 的 `node_modules` 解析（详见 README「本地校验」）。若该前置不满足，部分测试文件会在 **import 期**整体失败，而不是单条用例红。
