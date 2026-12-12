@@ -75,6 +75,11 @@
     `scope === undefined` 且永不抛；`selected` 下「未指明查看者」按不可见处理，与
     `when` 世代「步外不可执行」等价。`ToolStep.capture(tools, agent)` 每步捕获声明集，
     `AgentToolRegistry.set(agent, names)` 可临时改声明集，`agent/created` 事件仍在。
+    **fail-closed 的已知代价**：`selected` 下「无查看者」一律返回空，故宿主在**无 scope**
+    的通道里看不到这些工具——`ToolLayer.names()` 拿不到名字 ⇒ 按名单校验的
+    `tools.restrict({ allow })`（如 `dsh-subagent` 的 toolFilter）会把它们当未知工具，
+    `register()` 的重名检查也让位给组装期 `ToolCompositionError`。这是「答不出就不放行」
+    的直接后果，不是缺陷；`global` 下无此问题。
   - 两代共用同一判定核：`mountToolScope()` 产出 `when(context)` 与
     `visibleToScope(scope)`（后者委托前者），`createScopeRegistry()` 把它包成
     `include` 注册表；缓存/节流/代际/fail-closed 语义不因世代而异。
@@ -124,8 +129,8 @@
   即此两条；`verify-plugin` 不入 CI（第⑥项需真实上游比对树）。
 - **schemastery 前置的红灯形态（实测签名）**：`tests/apply.test.mjs`、
   `tests/verify-plugin.test.mjs` 静态 import 入口——干净机器上**文件级**失败；而
-  `tests/compat.test.mjs` 的 13 处 in-process `runCompatCheck` 走真实动态 import（封不住
-  `process.env`），洁净环境 **43 例中 9 红**，可辨识签名是 `schemastery 定位失败 …
+  `tests/compat.test.mjs` 的 16 处 in-process `runCompatCheck` 走真实动态 import（封不住
+  `process.env`），洁净环境 **41 例中 9 红**，可辨识签名是 `schemastery 定位失败 …
   定位链四级均未命中`；CLI 子进程用例自带 stub 树不受影响。
 - 测试文件地图：`sync-*.test.mjs`（同步脚本纯函数/编排，编排用真实临时 git 仓库）、
   `scope*.test.mjs`（工具可见范围纯逻辑/宿主集成；`scope-registry` 是 0.3 世代的 `include` 适配器）、`client-half.test.mjs`（卡片）、

@@ -110,7 +110,7 @@ tools.register(definition, { when(context) { /* context = { agent, signal } */ }
   5. 异步精化：`resolveByPath` 命中后下一步可见；抛错保持不可见；
   6. 配置热变更 ⇒ 下一步生效（volatile 现读）；
   7. 代际：mount/invalidate 后旧精化结果不写缓存；volatile 事件使负缓存作废；
-  8. 能力自检：`tools.resolve` 缺失 ⇒ `assertWhenCapable` 抛命名错误（`apply` 调用）；
+  8. 能力自检：`tools.resolve` 缺失 ⇒ `assertWhenCapable` 抛命名错误（`apply` 调用）；**2026-12-12 起改名 `resolveVisibilityMode()` 并扩成两代**（`when` | `include`，两代皆无才抛）——见 AGENTS §3；
   9. 缓存键：同 id 的新 agent 对象不继承旧精化结论；cwd 消失后不得读缓存；
   10. 负缓存：no-match 与注册表指纹绑定（清单变化后重排），瞬时失败最多 3 次；
   11. 一步一结论：同一 context 对象内精化落定不改变本步答案；

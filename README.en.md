@@ -143,7 +143,7 @@ Upstream keeps user-authored templates in `skills/ppt-master/templates/local/<ki
 
 ### Tool visibility scope (global / selected workspaces)
 
-The three `ppt_master_*` tools are registered **globally** by default. If most of your workspaces have nothing to do with PPT, the scope keys remove them from those workspaces' tool tables **for real** — through the host's **per-step visibility** (`tools.register(def, { when })`), not a front-end filter: on every model step the host calls `tools.resolve()` and only tools whose condition holds enter that step's tool set.
+The three `ppt_master_*` tools are registered **globally** by default. If most of your workspaces have nothing to do with PPT, the scope keys remove them from those workspaces' tool tables **for real** — through the host's **visibility contract**, not a front-end filter. The host offers two generations and the plugin picks one per host: 0.2.2 uses **per-step `when`** (`tools.register(def, { when })`, with the host calling `tools.resolve()` on every model step), and 0.3.0 onward uses an **`include` registry** (`tools.include({ getAll(scope) })`, where the host passes the viewer on every query). Either way the effect is per step or per query, and saving the config takes effect immediately.
 
 | Key | Value | Default |
 |---|---|---|
@@ -154,7 +154,7 @@ Under `selected`: a session's ownership is resolved by "workspace `sessionIds` m
 
 Host floor: `scope` relies on a host **visibility contract**, and both generations are supported — per-step `when` in 0.2.2 (`tools.register(def, { when })` + `tools.resolve`), and the `tools.include(registry)` + viewer-scoped `getAll(scope)` / `get(name, scope)` that replaces it from 0.3.0. If a host has neither (0.2.1 silently ignores `when`), this version declares the floor in `engines.dsh` and fails loud at load time instead of silently showing everything under `selected`.
 
-Known limitations: only **tools** are narrowed, not the skill entry; judgement uses the session `cwd` (written by the host at creation and normally stable); a symlinked `cwd` may be invisible for the first step and visible from the next one after async canonicalisation; calling a hidden tool now fails with the host's `UNKNOWN_TOOL` (no custom denial message); ids of deleted workspaces are ignored; the marketplace screenshot `assets/screenshot-1-config-card.png` awaits regeneration (the card gained the scope section).
+Known limitations: only **tools** are narrowed, not the skill entry; judgement uses the session `cwd` (written by the host at creation and normally stable); a symlinked `cwd` may be invisible for the first step and visible from the next one after async canonicalisation; calling a hidden tool now fails with the host's `UNKNOWN_TOOL` (no custom denial message); ids of deleted workspaces are ignored; under `selected`, an unspecified viewer sees nothing, so host channels that run **without** a viewer cannot see these tools either (for example a name-checked `tools.restrict({ allow })` treats them as unknown, and duplicate-name checks defer to composition time) — that is the cost of fail-closed, not a defect; the marketplace screenshot `assets/screenshot-1-config-card.png` awaits regeneration (the card gained the scope section).
 
 ### Profile patch (the equivalent channel)
 
