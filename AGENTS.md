@@ -13,7 +13,7 @@
   `oldPathPolicy` 共享同一语义（`effectiveInterpreter` 一次性吃三个），故任何一处改动都要
   三处同步、且都经 `lib/venv.js` 的 `createVenvReader()` 现读——**不得**在 apply 期拍平成
   闭包常量（宿主对 volatile-only 变更不重跑 apply，拍平即永久陈旧）。R8 的原始登记面在
-  `docs/superpowers/specs/2026-10-18-tool-scope-design.md`（§8 表 R8 行，:239；该行的
+  `docs/superpowers/specs/2026-10-18-tool-scope-design.md`（§8 表 R8 行，:244；该行的
   「不夹带修」是 scope 那个 PR 的历史结论，**不要改写**；现行状态见该表后的追加注记）。
   仍为注册期快照的是两个合成入口技能（`ppt-master-env` / `ppt-create-template`）的**正文**（宿主技能目录无更新钩子，
   正文自带脚注指向两个实时工具）。venv 设计文档
@@ -47,7 +47,7 @@
 - **volatile 语义**：cordis-plugin-loader 对只改 volatile 叶子的配置变更走
   `_commitVolatile()`（内部以 `updateVolatile()` 原地换代后直接 `return`）——
   **原地改引用、不重挂插件、不重跑 apply**，随后 emit `loader/volatile-update`。
-  （该包版本随宿主走：0.2.1 锁 `~1.0.6`、0.2.2 锁 `~1.1.0`——两版语义逐字节相同，
+  （该包版本随宿主走：0.2.1 锁 `~1.0.6`、0.2.2 锁 `~1.1.0`——两版的 `_commitVolatile()` / `updateVolatile()` 语义已逐行对照相同，
   故不钉行号，改版后按方法名检索。）
   插件必须持有引用容器、每轮现读。两处既有实现：`scope` 走 `lib/scope-host.js` 的
   `when()`（宿主每步调用一次，每次现读 `opts.scope`），`venv` 走 `lib/venv.js` 的
@@ -115,7 +115,7 @@
 
 | 命令 | 用途 | 基线 |
 |---|---|---|
-| `node --test tests/*.test.mjs` | 全套（目录参数在 Node 22 失效，必须 glob） | 806 tests / 804 pass / 0 fail / 2 skip（无宿主 SDK、以默认 stub 树补齐依赖时；CI 即此形态——skip 判据是 stub 未导出 assertSupportedJsonSchema）。**本机直接跑（不注入 stub 树）当前红 11 条**，签名是 `@deepseek-ai/dsh-tools` 动态导入失败（profile 树缺 peer `@deepseek-ai/dsh-error`）——在 main 的干净 worktree 上同样红，属环境问题，见下方 compat 行。**例外**：本机存在 `~/.ppt-master/.env` 时 `setup_deps` 的 `envFileExists` 用例会额外红一条（与 SDK 无关，CI 无该文件） |
+| `node --test tests/*.test.mjs` | 全套（目录参数在 Node 22 失效，必须 glob） | 810 tests / 808 pass / 0 fail / 2 skip（无宿主 SDK、以默认 stub 树补齐依赖时；CI 即此形态——skip 判据是 stub 未导出 assertSupportedJsonSchema）。**本机直接跑（不注入 stub 树）当前红 11 条**（总数降到 738：`apply` / `verify-plugin` 两个文件级失败，其用例未计入），签名是 `@deepseek-ai/schemastery 未能解析：裸导入未命中（ERR_MODULE_NOT_FOUND），宿主 node_modules 定位链四级均未命中`——在 main 的干净 worktree 上同样红，属环境问题，见下方 compat 行。**例外**：本机存在 `~/.ppt-master/.env` 时 `setup_deps` 的 `envFileExists` 用例会额外红一条（与 SDK 无关，CI 无该文件） |
 | `node scripts/check-dsh-compat.mjs` | 对照已装 DSH SDK 的契约检查（§7.7 六项 + §7.7⑦ 工具可见范围**双代**契约：`when` 或 `include`，探到哪代验哪代） | OK、warnings 0。**profile 树缺 peer 依赖时本机会失败**（实测 `dsh-llm` 的 peerDependency `@deepseek-ai/dsh-error` 未提升 ⇒ `SDK 包 @deepseek-ai/dsh-tools 动态导入失败`）；那是环境问题不是回归，改用宿主自带树 `--dsh-modules /npm-global/lib/node_modules/@deepseek-ai/dsh/node_modules`（该树缺 `superpowers-dsh`，故 warnings 1） |
 | `node scripts/check-docs.mjs` | 文档表格体检：① 表格体内空行（GitHub/npm 渲染成多张残表）；② 表格行的单元格数多于表头（多出的单元格被静默丢弃）。扫根目录 `*.md` + `docs/**` + `.github/**`。已知漏报：引用块内、表格行省略竖线、列表项内缩进 ≥4 列的真表格；已知边界：HTML 块内、格数不匹配的假表之后的竖线行可能误报 | exit 0（当前干净）；`--root <dir>` 供测试与排障；退出码 0/1/2 |
 | `node scripts/verify-plugin.mjs --upstream .upstream/refs/tags/<ref>@<sha>` | 完整性 + provider/工具面校验 | 需显式 `--upstream`（缺省 fail-loud exit 1） |
@@ -194,6 +194,7 @@ publishConfig，须显式 `--registry`）。**上传在 CI 侧做**——本机�
 | `v6.10.1-r2` | 文档排版与发布校验收口（**无运行时行为变更**）：发布产物校验窗口放宽到约 19.5 分钟、超时打印最后一次 npm 错误（#104）；双语 README 版本表删除表体内空行，恢复为单张连续表（#106，#105 报告）；新增 `scripts/check-docs.mjs` 文档表格体检——表体内空行、表格行单元格数多于表头（渲染器静默丢弃多余单元格），扫根目录 `*.md` + `docs/**` + `.github/**`（#107/#109/#110/#111/#112/#113/#114，四轮独立复审后改为一次性分类的线性实现，判定以 GitHub 渲染为准）；顺带修掉 `AGENTS.md` 两行表格里未转义的竖线（此前被 GitHub 截断）；删除误提交的 CI 日志缓存并忽略 `.tmp-*/`（#108）。测试仍 792（CI 等价 792/790） |
 | `v6.11.0` | 上游同步（规则①）：vendor v6.11.0 逐字节（refs/tags/v6.11.0@f2f03da8f81bea8eec6ab680809fcf106cb20041），`lib/client.js` 两常量与 `package.json.version` 联动为 `6.11.0`；包装层 `v6.10.1-r1..r2` 两次修订按规则①归零。结构变化 **0 项**（skills 面 18 个文件内容变化，0 增 0 删；vendor 仍 13099 files / ~80 MB）；`requirements.txt` 逐字未变 ⇒ `DIST_TO_IMPORT` 19/19 仍成立、本机 venv 无需重建；`SKILL.md` 只改 `metadata.version`，第 2 步 guard 调用未动 ⇒ 入口技能正文的 `${SKILL_DIR}` 替换规则仍成立；`.claude-plugin/marketplace.json` 的 `metadata.version` 已是 `6.11.0`，一致性校验通过。上游要点：`image_gen.py --manifest` 支持逐项 `background` / `reference_image`（同 manifest 内生产者按 DAG 分波调度、生产者失败即级联）与 `gif_frames` / `gif_frame_ms`（OpenAI GPT Image 2.6+），并新增 CLI `--background`；`slice_images.py` 对原生透明 contact sheet 不再采样隐藏边框 RGB、内部分格线在 ±25% 一格内吸附到 ≥2 px 透明沟槽；`svg_to_pptx/native_objects/table.py` 的 `_native_table_fill_warnings` 与导出器共用 `_resolved_table_cell_fill`，`style.body_fill` / `style.band_fill` 不再报假告警；`text_measure` 保留显式 NBSP；Windows 管道 stdin 按严格 UTF-8 解码；删除过期赞助条目与 `plan-core.md` 的仓库外 ownership 链接。`verify-plugin --upstream .upstream/refs/tags/v6.11.0@f2f03da8…` OK（problems 0、warnings 0）；测试仍 793（CI 等价 793/791）。 |
 | `v6.11.0-r1` | 适配 DSH 0.3.0 的工具可见性契约（#120，**运行时行为有变**）：0.3.0 删除了 `tools.resolve` 与 `register(def,{when})` 的 `when` 第二参，改用 `tools.include(registry)` + 带查看者 `scope` 的 `getAll(scope)`/`get(name, scope)`——旧版在 0.3.0 上会因装载期自检 fail-loud 而**整插件不装载**（三工具与 vendored 技能全不可用）。本版由 `resolveVisibilityMode()` 按宿主能力择一：`tools.resolve` 在则走步骤级 `when`（0.2.2 路径逐字不变），否则走 `include` 注册表按查看者过滤；两代共用同一判定核（`mountToolScope` 的缓存/节流/代际/fail-closed 语义），`selected` 下未指明查看者一律不可见（与 0.2 世代「步外不可执行」等价），`include()` 装载期的同步 `getAll()` 也不抛。`check-dsh-compat` §7.7⑦ 改为双契约探针（真实 `ToolRuntime` 上验 `when` 或 `include`，两代皆无才报 problem），stub SDK 增 `toolsApi: 'include'` 形态（`include/getAll(scope)/setRoot` + `./pipeline` 的 `NativeToolRegistry` 替身），`verify-plugin` 断言放宽为「`register` 与 `include` 恰一种生效」。已对 npm `0.3.0-rc.1` 全树实测：`verify-plugin` problems 0 / warnings 0、`check-dsh-compat` 仅因该树缺 `superpowers-dsh` 报 warnings 1。测试 793 → **806**（CI 等价 806/804）；vendor 树仍 v6.11.0 逐字节。**真机 `selected` 端到端未在本版复验**：本机 profile 仍是 0.2.2-rc.5，装 0.3.0 宿主需重启容器（会断 GUI 与在跑会话），故 0.3.0 侧的结论来自真实 `ToolsService` 探针与 compat，不含人工验收 |
+| `v6.11.0-r2` | 0.3 可见性适配的两处收口 + 文档真值校正（#123/#124，**对实际宿主无运行时行为变更**）：`visibleToScope` 不再复用按步缓存（带 `agent` 字段的查看者对象不再被钉死结论；真实宿主的查看者不带该字段），`createScopeRegistry` 对重名定义在构造期 fail-loud；补三条用例（定义对象身份、`{agent}` 形 scope、重名）+ 一条 CLI 用例（`--dsh-modules` 须补进装载期 env），测试 806 → 810。文档侧校正 `AGENTS` §8 行号（:239→:244、:260→:271）与 §3/§4 措辞、README 技能计数（2→3）、`CONTRIBUTING` 的 warnings 口径、`ci.yml` 注释基线、`v6.11.0-r1` 说明中的 PR 号（#120→#121）；`v6.11.0-r1` 的发布说明同时按格式规则去掉实测数据。 |
 
 同步退出码：`0` 成功/最新；`1` 用法；`2` 结构变化待人工（🔴 含 skill 目录增删、改名、
 `metadata.version` 缺失）；`3` 完整性门失败；`4` verify 失败（vendor 未触碰）；`5` 网络/
@@ -234,7 +235,7 @@ publishConfig，须显式 `--registry`）。**上传在 CI 侧做**——本机�
 只保留「为什么当初那样做」的历史，其 §5/§6 的 restrict/guard 实现描述已过时。
 
 §11 审查裁定表**只有一篇 design 有**——`2026-10-18-tool-scope-design.md` §11「审查裁决记录」
-（:260 起），内含 Gate 3 三轮分节裁决；实测 `grep -c '^## 11' docs/superpowers/specs/*.md`
+（:271 起），内含 Gate 3 三轮分节裁决；实测 `grep -c '^## 11' docs/superpowers/specs/*.md`
 对其余三篇均为 0，且 `2026-10-16-ppt-master-config-ui-design.md`、venv、base wrapper 三篇
 design 都没有 §11 节。其余三篇的审查记录分散在这些位置，没有统一编号：
 

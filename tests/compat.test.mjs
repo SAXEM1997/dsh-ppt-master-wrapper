@@ -763,6 +763,26 @@ test('CLI: --dsh-modules stub --skill-roots fixture → exit 0 且输出 OK', as
   }
 });
 
+test('CLI: 只给 --dsh-modules（env 无任何定位线索）→ 仍 exit 0：参数须补进装载期 env', async () => {
+  // §7.7① 在**本进程**里真装载插件入口，而入口只认 env（`locateDshModules` 无显式参数级）。
+  // 只传 `--dsh-modules` 时若不补进 env，脚本自己找得到 SDK、插件却找不到 ⇒ 红的是调用方式。
+  const [sdk, fixture] = await Promise.all([makeStubSdk(), makePositiveFixture()]);
+  const cleanEnv = Object.fromEntries(
+    Object.entries(process.env).filter(([key]) => !key.startsWith('DSH_')),
+  );
+  try {
+    const { stdout } = await execFileAsync(
+      process.execPath,
+      [scriptPath, '--dsh-modules', sdk.modules, '--skill-roots', fixture.root],
+      { env: cleanEnv },
+    );
+    assert.match(stdout, /OK/);
+    assert.doesNotMatch(stdout, /装载失败/);
+  } finally {
+    await Promise.all([sdk.cleanup(), fixture.cleanup()]);
+  }
+});
+
 test('CLI: 漂移（stub superpowers-dsh 常量 600，期望默认 550）→ exit 1 且列漂移', async () => {
   const [sdk, fixture] = await Promise.all([
     makeStubSdk({ superpowersRank: 600 }),
@@ -840,7 +860,7 @@ test('CLI: 未知参数 → exit 1 usage 提示', async () => {
   );
 });
 
-test('T5⑧: schemastery 两态——可解析（注入 stub env）→ 装载成功；不可解析（env 清空 + --dsh-modules）→ fail-loud 命中包名且非零退出', async () => {
+test('T5⑧: schemastery 两态——可解析（注入 stub env）→ 装载成功；不可解析（stub 树里删掉该包）→ fail-loud 命中包名且非零退出', async () => {
   const [sdk, fixture] = await Promise.all([makeStubSdk(), makePositiveFixture()]);
   try {
     const argv = [scriptPath, '--dsh-modules', sdk.modules, '--skill-roots', fixture.root];
@@ -849,8 +869,10 @@ test('T5⑧: schemastery 两态——可解析（注入 stub env）→ 装载成
     const { stdout } = await execFileAsync(process.execPath, argv, { env: stubLoadEnv(sdk) });
     assert.match(stdout, /OK/, '可解析态：插件入口装载成功且契约全绿');
 
-    // 不可解析态：清空 DSH_*（env:{}）＋仍传 --dsh-modules（越过 CLI 定位级，否则先以
-    // 「无法定位」退出）→ 装载期 fail-loud。唯一正向标记＝错误消息含包名。
+    // 不可解析态：把 schemastery 从 stub 树里删掉（env:{} 已不再是判据——CLI 会把
+    // `--dsh-modules` 补进装载期 env，见 `CLI: 只给 --dsh-modules …` 用例）→ 装载期
+    // fail-loud。唯一正向标记＝错误消息含包名。
+    await rm(join(sdk.modules, '@deepseek-ai', 'schemastery'), { recursive: true, force: true });
     await assert.rejects(
       execFileAsync(process.execPath, argv, { env: {} }),
       (error) => {

@@ -174,3 +174,48 @@ test('适配器返回的定义顺序与传入一致（宿主按声明顺序渲�
   const empty = createScopeRegistry({ visibleToScope: () => true, definitions: [] });
   assert.deepEqual(empty.getAll(), []);
 });
+
+test('getAll/get 返回同一批定义对象（宿主按身份比较 declares，克隆即 UNKNOWN_TOOL）', () => {
+  // 0.3 的执行期：`ToolStep.capture()` 存下 `getAll(agent)` 的条目，`execute()` 用
+  // `declares(entry)` 做**身份**比较（`entries.get(name) === entry`，见 dsh-tools
+  // 的 `ToolStep.declares`）。我们若在 `getAll`/`get` 里克隆定义（`{...d}`），身份断链，
+  // 三个工具每次调用都会 `UNKNOWN_TOOL`。这条用例就是那个性质的守卫。
+  const { scopeRegistry } = mount({
+    registry: makeRegistry({ workspaces: [{ id: 'w1', path: '/w1', sessionIds: [] }] }).registry,
+    scopeConfig: { mode: 'selected', workspaceIds: ['w1'] },
+  });
+  const agentA = agent('a1', '/w1');
+  const first = scopeRegistry.getAll(agentA);
+  const second = scopeRegistry.getAll(agentA);
+  assert.equal(first.length, 3);
+  assert.equal(first[0], second[0], '两次 getAll 必须返回同一批对象');
+  for (const definition of first) {
+    assert.equal(scopeRegistry.get(definition.name, agentA), definition, 'get 必须返回同一对象');
+  }
+  assert.equal(first[0], DEFINITIONS[0], '也不得克隆传入的定义');
+});
+
+test('selected: 形如 { agent } 的 scope 不写步缓存——配置换代后同一对象立即翻转', () => {
+  // `when` 会把「带 agent 字段的对象」当步上下文缓存，且该缓存按设计不随 invalidate 清空
+  // （同一步三工具复用同一 context 的一致性要求）。0.3 的 scope 正常不带 agent 字段，
+  // 但一旦调用方传了 `{ agent }`，走 when 就会把结论钉死到会话结束（fail-open）。
+  const workspaces = [{ id: 'w1', path: '/w1', sessionIds: [] }, { id: 'w2', path: '/w2', sessionIds: [] }];
+  const scopeConfig = { mode: 'selected', workspaceIds: ['w1'] };
+  const { scopeRegistry, emit } = mount({ registry: makeRegistry({ workspaces }).registry, scopeConfig });
+  const shapeLikeStepContext = { agent: agent('a1', '/w1') };
+
+  assert.equal(scopeRegistry.getAll(shapeLikeStepContext).length, 3);
+  scopeConfig.workspaceIds = ['w2'];
+  emit('loader/volatile-update');
+  assert.deepEqual(scopeRegistry.getAll(shapeLikeStepContext), [], '同一对象必须立刻跟着配置变');
+});
+
+test('定义集里重名 ⇒ 构造期 fail-loud（selected 下宿主看不到我们，冲突会推迟到每步抛）', () => {
+  assert.throws(
+    () => createScopeRegistry({
+      visibleToScope: () => true,
+      definitions: [{ name: 'ppt_master_info' }, { name: 'ppt_master_info' }],
+    }),
+    /工具名重复：ppt_master_info/,
+  );
+});
