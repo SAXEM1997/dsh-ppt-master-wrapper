@@ -205,8 +205,12 @@ export async function buildStubSdk(modules, {
   // 并让 schemastery 替身在入口处断言「cosmokit 已经过 ESM 加载完毕」——锁住
   // 「先 await import() 预热、再同步 require schemastery」这条装载期契约。
   schemasteryCosmokit = 'absent',
-  // 步骤级可见性（dsh-tools 0.2.2-alpha.2+）：默认带 `async resolve()`；
-  // false 用于钉住「宿主低于 0.2.2 ⇒ apply fail-loud」的负向形态。
+  // 工具可见范围契约的两代形态（与真宿主一一对应）：
+  //  - 'when'    ：0.2.2 世代——`register(def,{when})` + `async resolve()`（默认）；
+  //  - 'include' ：0.3.0 世代——`register(def)` 单参、无 resolve，改为 `include(registry)`
+  //                且 `get/getAll(scope)` 把查看者传进被包含注册表。
+  // `whenCapable: false` 用于钉住「两代都没有 ⇒ apply fail-loud」的负向形态。
+  toolsApi = 'when',
   whenCapable = true,
   omit = [],
 } = {}) {
@@ -229,18 +233,21 @@ export async function buildStubSdk(modules, {
   await mkdir(resolvedModules, { recursive: true });
   await writeFile(join(resolvedModules, OWNERSHIP_MARKER), `${OWNERSHIP_MARKER_PAYLOAD}\n`);
 
-  const pkgAt = async (base, name, main, files) => {
+  const pkgAt = async (base, name, main, files, extra = {}) => {
     if (omit.includes(name)) return;
     const dir = join(base, ...name.split('/'));
     await mkdir(dir, { recursive: true });
-    await writeFile(join(dir, 'package.json'), `${JSON.stringify({ name, version: '0.0.0-stub', type: 'module', main })}\n`);
+    await writeFile(
+      join(dir, 'package.json'),
+      `${JSON.stringify({ name, version: '0.0.0-stub', type: 'module', main, ...extra })}\n`,
+    );
     for (const [file, source] of Object.entries(files)) {
       await mkdir(join(dir, dirname(file)), { recursive: true });
       await writeFile(join(dir, file), source);
     }
   };
   /** 默认落点＝`<modules>/@scope/name`；`pkgAt` 供「非提升布局」把包写进子目录。 */
-  const pkg = (name, main, files) => pkgAt(modules, name, main, files);
+  const pkg = (name, main, files, extra) => pkgAt(modules, name, main, files, extra);
 
   await pkg('@deepseek-ai/cordis', 'index.mjs', {
     // M8：从空壳补到「最小可用」。三条方法签名逐字对齐真实 cordis
@@ -406,6 +413,7 @@ export async function buildStubSdk(modules, {
       '// 仅作观察台账，不参与判定。',
       'const toolDefinitions = new Map(); // name → definition（register 存、disposer 删）',
       'const toolWhens = new Map();       // name → when（register 第二参；0.2.2 起真宿主形状）',
+      'const includedRegistries = [];     // include(registry) 的安装台账（0.3.0 形状）',
       'const installedGuards = [];        // guard(fn) 的安装台账（FIFO 遍历）',
       'export class ToolRuntime {',
       '  constructor(ctx, config = {}) {',
@@ -436,7 +444,7 @@ export async function buildStubSdk(modules, {
       '      toolWhens.delete(definition.name);',
       '    };',
       '  }',
-      ...(whenCapable ? [
+      ...(whenCapable && toolsApi === 'when' ? [
         '  // 步骤级可见性（dsh-tools 0.2.2-alpha.2+）：逐工具 await when(context)，',
         '  // 为真才进可见集；条件抛错按 ToolActivationError 冒泡（与真宿主同形状）。',
         '  async resolve(context = {}) {',
@@ -469,6 +477,42 @@ export async function buildStubSdk(modules, {
         '  }',
       ] : []),
 
+      ...(whenCapable && toolsApi === 'include' ? [
+        '  // 0.3.0 世代：register 单参，可见性由「被包含注册表按查看者 scope 过滤」表达。',
+        '  setRoot(registry) {',
+        '    // 真宿主把根注册表挂到服务上（`getAll(scope)` 以它为基础）；替身自己的',
+        '    // 工具定义表就是根，故只记账不参与判定——探针要的只是「方法存在且不抛」。',
+        '    this.root = registry;',
+        '  }',
+        '  include(registry) {',
+        '    if (registry === null || typeof registry !== "object" || typeof registry.getAll !== "function") {',
+        '      throw new TypeError("stub: include() expects a registry with get()/getAll()");',
+        '    }',
+        '    // 真宿主在装载时会同步读一次 getAll()（重名检查）——替身同形状，抓得住「装载期抛错」。',
+        '    registry.getAll();',
+        '    includedRegistries.push(registry);',
+        '    return () => {',
+        '      const index = includedRegistries.indexOf(registry);',
+        '      if (index !== -1) includedRegistries.splice(index, 1);',
+        '    };',
+        '  }',
+        '  getAll(scope) {',
+        '    const visible = new Map(toolDefinitions);',
+        '    for (const source of includedRegistries) {',
+        '      for (const definition of source.getAll(scope)) visible.set(definition.name, definition);',
+        '    }',
+        '    return [...visible.values()];',
+        '  }',
+        '  get(name, scope) {',
+        '    const own = toolDefinitions.get(name);',
+        '    if (own !== undefined) return own;',
+        '    for (const source of includedRegistries) {',
+        '      const found = typeof source.get === "function" ? source.get(name, scope) : undefined;',
+        '      if (found !== undefined) return found;',
+        '    }',
+        '    return undefined;',
+        '  }',
+      ] : []),
       '  // 工具可见范围（2026-10-18）的旧契约（restrict/guard）——2026-11-18 起本插件改用',
       '  // 步骤级 when，这两个方法仅为既有 stub 保真用例保留，不参与插件路径。',
       '  // ① restrict 只能在 agent 作用域调用（根 ctx 调用抛错）；② guard 在普通 ctx 可装、返回 disposer。',
@@ -535,7 +579,27 @@ export async function buildStubSdk(modules, {
       '}',
       '',
     ].join('\n'),
-  });
+    ...(whenCapable && toolsApi === 'include' ? {
+      'pipeline.mjs': [
+        '// 0.3.0 的 `@deepseek-ai/dsh-tools/pipeline` 导出面里，本仓库只消费',
+        '// `NativeToolRegistry`（根注册表）：compat §7.7⑦ 的 include 探针构造它再 setRoot。',
+        'export class NativeToolRegistry {',
+        '  constructor(id = "stub-root") { this.id = id; this.definitions = new Map(); }',
+        '  register(definition) { this.definitions.set(definition.name, definition); return () => this.definitions.delete(definition.name); }',
+        '  getAll() { return [...this.definitions.values()]; }',
+        '  get(name) { return this.definitions.get(name); }',
+        '}',
+        '',
+      ].join('\n'),
+    } : {}),
+  }, whenCapable && toolsApi === 'include'
+    // 0.3.0 的真包里 `./pipeline` 导出 `NativeToolRegistry`（根注册表），compat 的
+    // §7.7⑦ include 探针要 `new NativeToolRegistry(...)` + `setRoot(...)`。
+    // 替身只提供这两处消费点所需的最小形状。
+    ? {
+      exports: { '.': './index.mjs', './pipeline': './pipeline.mjs' },
+    }
+    : {});
 
   // M2a：最小 @deepseek-ai/dsh-scope 替身——真实导出面的唯一消费点是 `createScope`
   // （scripts/check-dsh-compat.mjs §7.7⑦ 正向路径：compat 在 stub 上运行时，没有它则

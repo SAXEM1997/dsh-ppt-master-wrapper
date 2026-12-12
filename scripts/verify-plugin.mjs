@@ -260,7 +260,7 @@ function checkSkillLinks(skillDir, skillName, skillText) {
  * @returns {object|null} 已实例化的 provider（供 list/get 往返），不可用 → null。
  */
 function checkRegistration(root, problems) {
-  const registered = { providers: [], tools: [], when: [] };
+  const registered = { providers: [], tools: [], when: [], included: [] };
   const ctx = {
     skills: { registerProvider: (factory) => registered.providers.push(factory) },
     tools: {
@@ -268,8 +268,17 @@ function checkRegistration(root, problems) {
         registered.tools.push(tool);
         registered.when.push(options?.when);
       },
-      // 0.2.2+ 宿主契约（本插件 scope 的唯一机制）：探针只需在场，不在此处解析。
+      // 0.2.2 宿主契约：`resolve` 在场即选 `when` 世代（本文件的探针只验这一代；
+      // 0.3 的 include 世代由 tests/apply.test.mjs 与 check-dsh-compat 覆盖）。
       resolve: async () => ({ view: () => new Map() }),
+      include: (registry) => {
+        registered.included.push(registry);
+        return () => {
+          const index = registered.included.indexOf(registry);
+          if (index !== -1) registered.included.splice(index, 1);
+        };
+      },
+      getAll: () => [],
     },
   };
   try {
@@ -279,8 +288,19 @@ function checkRegistration(root, problems) {
     return null;
   }
 
-  const names = registered.tools.map((tool) => tool?.name);
-  if (registered.tools.length !== EXPECTED_TOOLS.length || EXPECTED_TOOLS.some((n, i) => names[i] !== n)) {
+  // 两代装配只应发生其中一种：`when` 世代逐个 register，`include` 世代一次 include。
+  const viaWhen = registered.tools.length > 0;
+  const viaInclude = registered.included.length > 0;
+  if (viaWhen === viaInclude) {
+    problems.push(
+      `工具可见范围的装配面异常：register ${registered.tools.length} 个 / include ${registered.included.length} 个`
+        + '（应恰有一种生效）',
+    );
+  }
+
+  const definitions = viaInclude ? registered.included[0].getAll() : registered.tools;
+  const names = definitions.map((tool) => tool?.name);
+  if (names.length !== EXPECTED_TOOLS.length || EXPECTED_TOOLS.some((n, i) => names[i] !== n)) {
     problems.push(
       `mock ctx 注册工具不符（期望 ${EXPECTED_TOOLS.join('/')}，实际 ${names.join('/') || '无'}）`,
     );
@@ -290,7 +310,7 @@ function checkRegistration(root, problems) {
       problems.push(`工具 ${tool?.name} 注册时未带 when 判定（步骤级可见性失效）`);
     }
   });
-  for (const tool of registered.tools) {
+  for (const tool of definitions) {
     const schema = tool?.output?.schema;
     const shapeOk =
       schema !== null && typeof schema === 'object'

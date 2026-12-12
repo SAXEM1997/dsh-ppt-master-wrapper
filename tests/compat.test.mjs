@@ -466,7 +466,30 @@ test('runCompatCheck: 步骤级可见性——when=false 被排除、when=true �
   }
 });
 
-test('runCompatCheck: 宿主缺 tools.resolve ⇒ §7.7⑦ 报 problem（0.2.1 静默失效不可接受）', async () => {
+test('runCompatCheck: 0.3.0 世代（include + getAll(scope)）⇒ §7.7⑦ 走 include 探针并全绿', async () => {
+  // CI 的 compat 只跑 stub 树，故这条用例是 0.3 分支唯一的常驻覆盖：stub 的 include
+  // 世代没有 tools.resolve，插件必须改走 include，探针必须验「scope 透传」而不是 when。
+  const [sdk, fixture] = await Promise.all([
+    makeStubSdk({ toolsApi: 'include' }),
+    makePositiveFixture(),
+  ]);
+  try {
+    const result = await runCompatCheck({
+      dshModules: sdk.modules,
+      skillRoots: [fixture.root],
+      env: {},
+    });
+    assert.deepEqual(result.problems, [], `不得有问题项: ${result.problems.join(' | ')}`);
+    assert.ok(
+      result.notes.some((note) => note.includes('0.3 世代') && note.includes('include')),
+      `须产出 0.3 世代 include note（实际: ${JSON.stringify(result.notes)}）`,
+    );
+  } finally {
+    await Promise.all([sdk.cleanup(), fixture.cleanup()]);
+  }
+});
+
+test('runCompatCheck: 两代可见范围契约都缺席 ⇒ §7.7⑦ 报 problem（不得静默放行）', async () => {
   const [sdk, fixture] = await Promise.all([
     makeStubSdk({ whenCapable: false }),
     makePositiveFixture(),

@@ -56,18 +56,30 @@
   **每次投影**时解构 `definition.description`——0.2.2+ 是 `projectToolSchema()`，0.2.1 及
   更早是 `schemaOf()`，两代均实测；故 `get description()` 能跟上 volatile 换代
   （`ppt_master_info` / `ppt_master_check_env` 即此写法）。
-- **步骤级可见性 `when`（0.2.2-alpha.2+，本插件 scope 的唯一机制）**：
-  `tools.register(def, { when })` 后，宿主每步（`preStep`）调一次
-  `tools.resolve({agent, modelSelection, signal})`，对每个已注册工具 `await when(context)`；
-  真才进本步可见集。**同一步所有工具复用同一个 context 对象**（故判定器可按 context 记忆
-  本步结论），`toolSet` 在工具批结束后 `dispose()`。执行侧 `tools.executable(name, scope,
-  toolSet)` 只看本步准入集：**带 `when` 的工具在「步外」（无 `toolSet`）一律不可执行**，
-  模型侧调用隐藏工具按 `UNKNOWN_TOOL` 失败（README 已如此描述）；条件抛错则包成
-  `ToolActivationError`。故 `when` 必须同步、永不抛、一切不确定收敛成 `false`。**0.2.1 及更早没有 `when`/`resolve`**
-  （npm 0.2.1-rc.5 实测 0 处），第二参会被静默忽略 ⇒ `selected` 失效且无报错；本插件
-  因此把 `engines.dsh` 抬到 `>=0.2.2-rc.1`，并在 `apply` 用 `assertWhenCapable()`
-  自检 `tools.resolve`（缺失即 fail-loud）。`when` 里不要 `await`：异步精化（
-  `judgeAgent` + `resolveByPath`）只排到后台，本步按不可见处理。
+- **工具可见性的两代宿主契约（本插件 scope 的唯一机制，按宿主能力自动择一）**：
+  `resolveVisibilityMode()`（`lib/scope-host.js`）在 `apply` 期判定——有 `tools.resolve` 走
+  **`when` 世代**，否则有 `tools.include` + `tools.getAll` 走 **`include` 世代**，两者皆无
+  即 fail-loud（`engines.dsh >= 0.2.2-rc.1` 是声明的下限，自检是实际的门）。
+  - **`when` 世代（0.2.2，实测 alpha.2 起）**：`tools.register(def, { when })` 后，宿主每步
+    （`preStep`）调一次 `tools.resolve({agent, modelSelection, signal})`，对每个已注册工具
+    `await when(context)`；真才进本步可见集。**同一步所有工具复用同一个 context 对象**
+    （故判定器可按 context 记忆本步结论），`toolSet` 在工具批结束后 `dispose()`。执行侧
+    `tools.executable(name, scope, toolSet)` 只看本步准入集：**带 `when` 的工具在「步外」
+    （无 `toolSet`）一律不可执行**，模型侧调用隐藏工具按 `UNKNOWN_TOOL` 失败。条件抛错则
+    包成 `ToolActivationError` ⇒ `when` 必须同步、永不抛、一切不确定收敛成 `false`。
+  - **`include` 世代（0.3.0，npm `0.3.0-rc.1` 实测）**：`resolve()` 与 `register` 的 `when`
+    第二参**已被删除**（旧自检会在装载期直接失败 ⇒ 整插件不装载）。改为
+    `tools.include({ get(name, scope), getAll(scope) })`：宿主每次查询把**查看者 scope**
+    （即 agent）传给被包含注册表，改结论即时生效、`include()` 返回 disposer。两条硬约束：
+    `include()` 装载时会**同步**读一次 `getAll()`（重名检查），故适配器必须容忍
+    `scope === undefined` 且永不抛；`selected` 下「未指明查看者」按不可见处理，与
+    `when` 世代「步外不可执行」等价。`ToolStep.capture(tools, agent)` 每步捕获声明集，
+    `AgentToolRegistry.set(agent, names)` 可临时改声明集，`agent/created` 事件仍在。
+  - 两代共用同一判定核：`mountToolScope()` 产出 `when(context)` 与
+    `visibleToScope(scope)`（后者委托前者），`createScopeRegistry()` 把它包成
+    `include` 注册表；缓存/节流/代际/fail-closed 语义不因世代而异。
+  - `when` 里不要 `await`：异步精化（`judgeAgent` + `resolveByPath`）只排到后台，本步按
+    不可见处理。
 - **schemastery 受控解析**：`index.js` 在模块加载期**先裸导入**
   `import('@deepseek-ai/schemastery')`——装好的插件由 Node 从 profile 的 `node_modules`
   解析（与官方插件、与 `@wenaixi/dsh-ponytail` 同一条路径），**零环境变量依赖**；未命中才
@@ -98,8 +110,8 @@
 
 | 命令 | 用途 | 基线 |
 |---|---|---|
-| `node --test tests/*.test.mjs` | 全套（目录参数在 Node 22 失效，必须 glob） | 793 tests / 791 pass / 0 fail / 2 skip（无宿主 SDK、以默认 stub 树补齐依赖时；CI 即此形态——skip 判据是 stub 未导出 assertSupportedJsonSchema）。**本机直接跑（不注入 stub 树）当前红 11 条**，签名是 `@deepseek-ai/dsh-tools` 动态导入失败（profile 树缺 peer `@deepseek-ai/dsh-error`）——在 main 的干净 worktree 上同样红，属环境问题，见下方 compat 行。**例外**：本机存在 `~/.ppt-master/.env` 时 `setup_deps` 的 `envFileExists` 用例会额外红一条（与 SDK 无关，CI 无该文件） |
-| `node scripts/check-dsh-compat.mjs` | 对照已装 DSH SDK 的契约检查（§7.7 六项 + §7.7⑦ 工具可见范围契约） | OK、warnings 0。**profile 树缺 peer 依赖时本机会失败**（实测 `dsh-llm` 的 peerDependency `@deepseek-ai/dsh-error` 未提升 ⇒ `SDK 包 @deepseek-ai/dsh-tools 动态导入失败`）；那是环境问题不是回归，改用宿主自带树 `--dsh-modules /npm-global/lib/node_modules/@deepseek-ai/dsh/node_modules`（该树缺 `superpowers-dsh`，故 warnings 1） |
+| `node --test tests/*.test.mjs` | 全套（目录参数在 Node 22 失效，必须 glob） | 806 tests / 804 pass / 0 fail / 2 skip（无宿主 SDK、以默认 stub 树补齐依赖时；CI 即此形态——skip 判据是 stub 未导出 assertSupportedJsonSchema）。**本机直接跑（不注入 stub 树）当前红 11 条**，签名是 `@deepseek-ai/dsh-tools` 动态导入失败（profile 树缺 peer `@deepseek-ai/dsh-error`）——在 main 的干净 worktree 上同样红，属环境问题，见下方 compat 行。**例外**：本机存在 `~/.ppt-master/.env` 时 `setup_deps` 的 `envFileExists` 用例会额外红一条（与 SDK 无关，CI 无该文件） |
+| `node scripts/check-dsh-compat.mjs` | 对照已装 DSH SDK 的契约检查（§7.7 六项 + §7.7⑦ 工具可见范围**双代**契约：`when` 或 `include`，探到哪代验哪代） | OK、warnings 0。**profile 树缺 peer 依赖时本机会失败**（实测 `dsh-llm` 的 peerDependency `@deepseek-ai/dsh-error` 未提升 ⇒ `SDK 包 @deepseek-ai/dsh-tools 动态导入失败`）；那是环境问题不是回归，改用宿主自带树 `--dsh-modules /npm-global/lib/node_modules/@deepseek-ai/dsh/node_modules`（该树缺 `superpowers-dsh`，故 warnings 1） |
 | `node scripts/check-docs.mjs` | 文档表格体检：① 表格体内空行（GitHub/npm 渲染成多张残表）；② 表格行的单元格数多于表头（多出的单元格被静默丢弃）。扫根目录 `*.md` + `docs/**` + `.github/**`。已知漏报：引用块内、表格行省略竖线、列表项内缩进 ≥4 列的真表格；已知边界：HTML 块内、格数不匹配的假表之后的竖线行可能误报 | exit 0（当前干净）；`--root <dir>` 供测试与排障；退出码 0/1/2 |
 | `node scripts/verify-plugin.mjs --upstream .upstream/refs/tags/<ref>@<sha>` | 完整性 + provider/工具面校验 | 需显式 `--upstream`（缺省 fail-loud exit 1） |
 
@@ -113,10 +125,10 @@
 - **schemastery 前置的红灯形态（实测签名）**：`tests/apply.test.mjs`、
   `tests/verify-plugin.test.mjs` 静态 import 入口——干净机器上**文件级**失败；而
   `tests/compat.test.mjs` 的 13 处 in-process `runCompatCheck` 走真实动态 import（封不住
-  `process.env`），洁净环境 **41 例中 9 红**，可辨识签名是 `schemastery 定位失败 …
+  `process.env`），洁净环境 **43 例中 9 红**，可辨识签名是 `schemastery 定位失败 …
   定位链四级均未命中`；CLI 子进程用例自带 stub 树不受影响。
 - 测试文件地图：`sync-*.test.mjs`（同步脚本纯函数/编排，编排用真实临时 git 仓库）、
-  `scope*.test.mjs`（工具可见范围纯逻辑/宿主集成）、`client-half.test.mjs`（卡片）、
+  `scope*.test.mjs`（工具可见范围纯逻辑/宿主集成；`scope-registry` 是 0.3 世代的 `include` 适配器）、`client-half.test.mjs`（卡片）、
   `compat.test.mjs`（SDK 契约 + stub 保真）、`loader.test.mjs`（装载期宿主包解析：
   裸导入优先 / env 链兜底）、`apply/verify-plugin/venv/tools-*/skill-provider/
   frontmatter/skeleton`（各对应模块）、`docs-tables`（文档表格排版，见 `scripts/check-docs.mjs`）、
@@ -176,6 +188,7 @@ publishConfig，须显式 `--registry`）。**上传在 CI 侧做**——本机�
 | `v6.10.1-r1` | 个人母版库外置（#94，**运行时行为有变**）：新 volatile 叶 `templates.localPath`（默认 `~/.ppt-master/templates/local`），`apply` 与 `loader/volatile-update` 经 `lib/templates.js` 把包内 `skills/ppt-master/templates/local` 维护成目录链接——升级替换包目录后重装链接，个人模板仍在。决策序：共享 store 守卫（⇒ `shared-store`、零写入；两个信号——包目录仍是软链，或解析后的路径含 `node_modules/.pnpm/` 段。**`import.meta.url` 会 realpath，故生产形态下软链信号对 `dsh plugin add link:` 不生效**，只有 `.pnpm` 那条可见；软链信号只服务仍传链接路径的调用方，如测试与嵌入）→ `disabled`（无 `templates/` 目录，**或配置路径落在 `skills/ppt-master/` 内或其父目录**——「指回包内」就是关闭开关，必须先拦，否则链接指向自身/自己的父目录，或让个人模板写进 vendor 树；只按 skill 目录判、不按包根判，因为扫描根可能是任意目录（测试/嵌入），包根无法从路径深度推出）→ 路径非法（`degraded/invalid-path`）→ 已是正确链接且**目标确是目录**（`unchanged`，零写入；目标解析成文件则 `degraded/not-a-directory`）→ 清空占位物后建链接 → 非空目录或文件（`degraded/not-empty`，**不删不搬**）→ 任何 fs 异常（`degraded/fs-error`）。`disabled` / `degraded` / `shared-store` 只表示「本次不写、不再维护」，**不**表示链接已移除：此前建过的链接仍在原地（个人模板照旧落在旧目标）。链接身份按 realpath 比较；Windows 用 junction；清占位物只 `unlink`→`rmdir`，绝不递归删。未收到 `templates` 配置（测试/嵌入形态）⇒ `unmanaged`、**零 fs 写**（否则检出树会留链接、被 prepack 哨兵拦发布）。`ppt_master_info` 增 `templates` 小节（`state/configured/effective/reason`，探测不写盘）与 `templates:` 渲染行；卡片增路径字段（`LEAF_SPECS` 第六叶，重置仍只 unset venv 三叶）。新增合成技能 `ppt-create-template`（内存、不落盘；`check-dsh-compat` 的 directory 豁免与 §7.7②/⑤ 改为名字集）。`lib/venv.js` 抽出 `expandHomePath()`，与 `venv.path` 共用 `~` 展开。**链接换位是先暂存后改名**（`<local>.ppt-master-wrapper-tmp` → 清占位 → `renameSync`），建链接失败不会先把包内 `templates/local` 删掉；该暂存名在 `verify-plugin` ⑥ 与 `classifyChanges` 里一并豁免（崩溃遗留不得被当成上游漂移/结构变化）。重叠判定在词法比较之外再按 realpath 比一次（解析最长存在前缀），`..` 与软链别名都折得回技能目录；容器为 `/`（或盘根）时前缀不再拼成 `//`。测试 733 → **783** |
 | `v6.10.1-r2` | 文档排版与发布校验收口（**无运行时行为变更**）：发布产物校验窗口放宽到约 19.5 分钟、超时打印最后一次 npm 错误（#104）；双语 README 版本表删除表体内空行，恢复为单张连续表（#106，#105 报告）；新增 `scripts/check-docs.mjs` 文档表格体检——表体内空行、表格行单元格数多于表头（渲染器静默丢弃多余单元格），扫根目录 `*.md` + `docs/**` + `.github/**`（#107/#109/#110/#111/#112/#113/#114，四轮独立复审后改为一次性分类的线性实现，判定以 GitHub 渲染为准）；顺带修掉 `AGENTS.md` 两行表格里未转义的竖线（此前被 GitHub 截断）；删除误提交的 CI 日志缓存并忽略 `.tmp-*/`（#108）。测试仍 792（CI 等价 792/790） |
 | `v6.11.0` | 上游同步（规则①）：vendor v6.11.0 逐字节（refs/tags/v6.11.0@f2f03da8f81bea8eec6ab680809fcf106cb20041），`lib/client.js` 两常量与 `package.json.version` 联动为 `6.11.0`；包装层 `v6.10.1-r1..r2` 两次修订按规则①归零。结构变化 **0 项**（skills 面 18 个文件内容变化，0 增 0 删；vendor 仍 13099 files / ~80 MB）；`requirements.txt` 逐字未变 ⇒ `DIST_TO_IMPORT` 19/19 仍成立、本机 venv 无需重建；`SKILL.md` 只改 `metadata.version`，第 2 步 guard 调用未动 ⇒ 入口技能正文的 `${SKILL_DIR}` 替换规则仍成立；`.claude-plugin/marketplace.json` 的 `metadata.version` 已是 `6.11.0`，一致性校验通过。上游要点：`image_gen.py --manifest` 支持逐项 `background` / `reference_image`（同 manifest 内生产者按 DAG 分波调度、生产者失败即级联）与 `gif_frames` / `gif_frame_ms`（OpenAI GPT Image 2.6+），并新增 CLI `--background`；`slice_images.py` 对原生透明 contact sheet 不再采样隐藏边框 RGB、内部分格线在 ±25% 一格内吸附到 ≥2 px 透明沟槽；`svg_to_pptx/native_objects/table.py` 的 `_native_table_fill_warnings` 与导出器共用 `_resolved_table_cell_fill`，`style.body_fill` / `style.band_fill` 不再报假告警；`text_measure` 保留显式 NBSP；Windows 管道 stdin 按严格 UTF-8 解码；删除过期赞助条目与 `plan-core.md` 的仓库外 ownership 链接。`verify-plugin --upstream .upstream/refs/tags/v6.11.0@f2f03da8…` OK（problems 0、warnings 0）；测试仍 793（CI 等价 793/791）。 |
+| `v6.11.0-r1` | 适配 DSH 0.3.0 的工具可见性契约（#120，**运行时行为有变**）：0.3.0 删除了 `tools.resolve` 与 `register(def,{when})` 的 `when` 第二参，改用 `tools.include(registry)` + 带查看者 `scope` 的 `getAll(scope)`/`get(name, scope)`——旧版在 0.3.0 上会因装载期自检 fail-loud 而**整插件不装载**（三工具与 vendored 技能全不可用）。本版由 `resolveVisibilityMode()` 按宿主能力择一：`tools.resolve` 在则走步骤级 `when`（0.2.2 路径逐字不变），否则走 `include` 注册表按查看者过滤；两代共用同一判定核（`mountToolScope` 的缓存/节流/代际/fail-closed 语义），`selected` 下未指明查看者一律不可见（与 0.2 世代「步外不可执行」等价），`include()` 装载期的同步 `getAll()` 也不抛。`check-dsh-compat` §7.7⑦ 改为双契约探针（真实 `ToolRuntime` 上验 `when` 或 `include`，两代皆无才报 problem），stub SDK 增 `toolsApi: 'include'` 形态（`include/getAll(scope)/setRoot` + `./pipeline` 的 `NativeToolRegistry` 替身），`verify-plugin` 断言放宽为「`register` 与 `include` 恰一种生效」。已对 npm `0.3.0-rc.1` 全树实测：`verify-plugin` problems 0 / warnings 0、`check-dsh-compat` 仅因该树缺 `superpowers-dsh` 报 warnings 1。测试 793 → **806**（CI 等价 806/804）；vendor 树仍 v6.11.0 逐字节。**真机 `selected` 端到端未在本版复验**：本机 profile 仍是 0.2.2-rc.5，装 0.3.0 宿主需重启容器（会断 GUI 与在跑会话），故 0.3.0 侧的结论来自真实 `ToolsService` 探针与 compat，不含人工验收 |
 
 同步退出码：`0` 成功/最新；`1` 用法；`2` 结构变化待人工（🔴 含 skill 目录增删、改名、
 `metadata.version` 缺失）；`3` 完整性门失败；`4` verify 失败（vendor 未触碰）；`5` 网络/
@@ -197,8 +210,9 @@ publishConfig，须显式 `--registry`）。**上传在 CI 侧做**——本机�
   字节比对面零变化；
 - `sync-upstream.mjs` 不读取本插件产物（scope/venv 与同步零交互面）；
 - 默认 `scope.mode=global` 下**零新增日志**（`apply.test.mjs`「能力齐全时不得输出降级
-  日志」用例守护）；在 ≥0.2.2 宿主上，默认配置行为与"没有该特性"逐字一致（<0.2.2
-  会在装载期 fail-loud，这是有意的兼容门，不是降级）。
+  日志」用例守护）；在具备可见性契约的宿主上（0.2.2 的 `when` 或 0.3.0 的 `include`），
+  默认配置行为与"没有该特性"逐字一致（两代皆无则在装载期 fail-loud，这是有意的兼容门，
+  不是降级）。
 - 默认 `venv` 配置（`enabled=false` + 合法默认路径）下同样**零日志**：`loader/volatile-update`
   订阅只在 `invalidReason` **变化且非 null** 时报一条（同一原因重放不刷）——由
   `apply.test.mjs`「配置改成非法路径 → 保存后立即 warn；同一原因不重复刷」用例守护。
@@ -210,7 +224,7 @@ publishConfig，须显式 `--registry`）。**上传在 CI 侧做**——本机�
 `docs/superpowers/specs|plans|clarifications/` 按特性归档（OpenSpec CLI 缺席，Phase 1 走
 跳过路径，`.superpowers/.phase1-skipped` 为证）。
 
-工具可见范围机制已在 2026-11-18 改为步骤级 `when`：现行设计见
+工具可见范围机制在 2026-11-18 改为步骤级 `when`，2026-12-12 起兼容宿主 0.3.0 的 `include` 世代（两代判定核共用，见 §3）：`when` 世代的设计见
 `docs/superpowers/specs/2026-11-18-tool-scope-when-design.md`；`2026-10-18-tool-scope-design.md`
 只保留「为什么当初那样做」的历史，其 §5/§6 的 restrict/guard 实现描述已过时。
 

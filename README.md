@@ -52,7 +52,7 @@ flowchart TB
 
 | 依赖 | 用途 | 备注 |
 |---|---|---|
-| **DeepSeek Harness** | 运行宿主 | 插件本体需 **DSH ≥ 0.2.2-rc.1**（`engines.dsh` + 装载期 `assertWhenCapable` 双重把关）。更早宿主会**整插件拒绝装载**（三个工具与 vendored 技能都不可用），因为 `when` 会被静默忽略、范围隔离失效；仍在使用 0.2.1 的用户请停留在 `v6.9.0-r2`（该版是本仓库最后一个不依赖步骤级 `when` 的发布） |
+| **DeepSeek Harness** | 运行宿主 | 插件本体需 **DSH ≥ 0.2.2-rc.1**（`engines.dsh` + 装载期能力自检双重把关）：0.2.2 用步骤级 `when`，0.3.0 起用 `tools.include` + `getAll(scope)`，两代自动适配。更早宿主会**整插件拒绝装载**（三个工具与 vendored 技能都不可用），因为范围隔离会静默失效；仍在使用 0.2.1 的用户请停留在 `v6.9.0-r2`（该版是本仓库最后一个不依赖宿主可见性契约的发布） |
 | **Node.js ≥ 22.12** | 插件与工具运行时 | 纯内置模块，无 npm 依赖；22.12 是装载链路的下限（`require(esm)`） |
 | **python3 ≥ 3.10**（Windows 上 `python` ≥ 3.10 亦可） | 上游脚本套件与完整性门 | 建议 `python3-venv` 可用（venv 模式依赖其 ensurepip；仅 POSIX 布局） |
 | **pip3**（或 `python -m pip` / `pip`） | 安装上游 Python 依赖 | 系统模式按 `pip3` → 命中的解释器 `-m pip` → `pip` 自动解析；venv 模式下改用 `<venv>/bin/pip3`，不受 PEP 668 拦截 |
@@ -151,7 +151,7 @@ GUI 侧边栏 **插件页 → 已安装 → `dsh-ppt-master-wrapper`** → 包�
 
 `selected` 下：会话按「工作区 `sessionIds` 成员 → 会话 `cwd` 规范路径」两级判定归属，命中且 id 在名单里才可见——**不属于任何工作区的会话也看不到**。失败口径（明示收窄意图，答不出来时不静默放宽）：注册表未就绪或读取失败、无 `cwd`、路径未命中、名单为空、判定尚未完成 ⇒ 本步一律不可见（fail-closed），注册表未就绪只 `console.warn` 一次；配置保存后下一步生效。
 
-宿主下限：`scope` 依赖步骤级 `when`（`tools.register(def, { when })` + `tools.resolve`），即 **DSH ≥ 0.2.2-rc.1**；更早的宿主没有该能力（0.2.1 会静默忽略 `when`），本版本 `engines.dsh` 声明下限并在装载期 fail-loud，不会出现"配了 selected 却全可见"的静默失效。
+宿主下限：`scope` 依赖宿主的**可见性契约**，两代都支持——0.2.2 的步骤级 `when`（`tools.register(def, { when })` + `tools.resolve`），以及 0.3.0 起取代它的 `tools.include(registry)` + 带查看者 `scope` 的 `getAll(scope)`/`get(name, scope)`。宿主若两代都没有（如 0.2.1 会静默忽略 `when`），本版本 `engines.dsh` 声明下限并在装载期 fail-loud，不会出现"配了 selected 却全可见"的静默失效。
 
 已知限制：只收窄**工具**不收窄技能条目；判定使用会话的 `cwd`（宿主在创建时写入，之后一般不变）；符号链接的 `cwd` 首步可能不可见，异步规范化后下一步恢复；隐藏工具的调用会以宿主 `UNKNOWN_TOOL` 失败（不再有自定义拒绝文案）；已删除工作区的 id 被忽略；市场截图 `assets/screenshot-1-config-card.png` 待重制（卡片新增了可见范围节）。
 
@@ -182,7 +182,7 @@ GUI 侧边栏 **插件页 → 已安装 → `dsh-ppt-master-wrapper`** → 包�
 - 只改 `lib/client.js`——**不需要**（宿主 stat 轮询热更新，约 500ms）；
 - 改 `package.json` 的 `dsh.client` / `exports["./client"]` 声明面、或手工编辑 profile patch——**需要**。
 
-**卡片没出现 / 不可用**，按序排查：① 刚改过 `package.json` 声明面？→ 重启 DSH（最常见）；② 宿主「插件」页是否提供 `plugins.bundle.config` 槽位；③ 卡片显示「配置通道未接入」＝宿主缺 `configForms` 服务（可选拼装，功能面不受影响）；④ 宿主低于 0.2.2-rc.1 → 整插件不装载（不是只丢卡片），升级宿主；仅缺 `dsh.client` 声明面时才是"无卡片、其余照常"。
+**卡片没出现 / 不可用**，按序排查：① 刚改过 `package.json` 声明面？→ 重启 DSH（最常见）；② 宿主「插件」页是否提供 `plugins.bundle.config` 槽位；③ 卡片显示「配置通道未接入」＝宿主缺 `configForms` 服务（可选拼装，功能面不受影响）；④ 宿主低于 0.2.2-rc.1（既无 `tools.resolve` 也无 `tools.include`）→ 整插件不装载（不是只丢卡片），升级宿主；仅缺 `dsh.client` 声明面时才是"无卡片、其余照常"。
 
 **其他**：插件装载失败并连带技能面消失，通常是 `@deepseek-ai/schemastery` 解析失败——装好的插件靠**裸导入**从 profile 的 `node_modules` 取它（与官方插件同一条路径），故先确认 profile 里确实提升了该包；`DSH_NODE_MODULES` / `DSH_PROFILE_DIR` / `DSH_HOME` 只是 `link:` 开发形态的兜底，宿主进程里通常为空，不要指望它们（详见 [AGENTS.md](AGENTS.md) §3）。**入口技能缺失**：宿主拒绝不带 `resourceBase` 的合成候选时仅入口技能缺席，vendor 技能与工具不受影响。
 
@@ -251,11 +251,11 @@ node scripts/verify-plugin.mjs --upstream .upstream/refs/tags/<ref>@<sha>   # �
 
 | 版本（tag） | 说明 |
 |------|------|
-| `v6.10.0-r3` | 发布流水线三处修正（**无运行时行为变更**）：产物校验改为解包逐文件比对；发布探测加 `--prefer-online`，补跑不再重放 E404 缓存；`on main` 门禁改为比较检出的 tag 提交（此前 dispatch 补跑恒过）。同时订正 README/AGENTS/notes 与冻结产物不一致的表述。 |
 | `v6.10.1` | 上游同步（规则①）：vendor v6.10.1 逐字节（refs/tags/v6.10.1@ecc52633e52b010b42cc74264500d5b8aadf170b），`lib/client.js` 两常量与 `package.json.version` 联动为 `6.10.1`；包装层 `v6.10.0-r1..r3` 三次修订按规则①归零。结构变化 **0 项**；`requirements.txt` 逐字未变 ⇒ venv 无需重建。上游要点：并发 source 导入加锁；Windows 预览服务 breakaway 回退只在 `ERROR_ACCESS_DENIED` 时降级并提示改用前台托管（回应 #357）；Pixabay key 日志脱敏；skill-only ZIP 排除开发测试。测试仍 733（CI 等价 733/731）。 |
 | `v6.10.1-r1` | 个人母版库外置（#94，**运行时行为有变**）：`templates.localPath` 新配置叶（volatile），装载期把包内 `skills/ppt-master/templates/local` 维护成指向用户目录的链接，插件更新后个人模板仍在；改路径保存即重指、旧目录原地不动；非空真目录不删不搬（`degraded/not-empty`）；把路径指回 `skills/ppt-master/` 即判关闭（`disabled`），pnpm isolated 布局零写入拒绝（`shared-store`）。新增内存合成技能 `ppt-create-template`（路由到上游 `workflows/create-template.md`，不重述规则）。`ppt_master_info` 增 `templates` 小节与 `templates:` 行；卡片增路径字段。`lib/venv.js` 抽出 `expandHomePath()` 供 `venv.path` 与 `templates.localPath` 共用。链接换位先暂存后改名，建链接失败不丢包内占位；重叠判定含 `..` 与软链别名。测试 733 → 783 |
 | `v6.10.1-r2` | 文档排版与发布校验收口（**无运行时行为变更**）：发布产物校验窗口放宽到约 19.5 分钟、超时打印最后一次 npm 错误（#104）；双语 README 版本表删除表体内空行，恢复为单张连续表（#106，#105 报告）；新增 `scripts/check-docs.mjs` 文档表格体检——表体内空行、表格行单元格数多于表头（渲染器静默丢弃多余单元格），扫根目录 `*.md` + `docs/**` + `.github/**`（#107/#109/#110/#111/#112/#113/#114，四轮独立复审后改为一次性分类的线性实现，判定以 GitHub 渲染为准）；顺带修掉 `AGENTS.md` 两行表格里未转义的竖线（此前被 GitHub 截断）；删除误提交的 CI 日志缓存并忽略 `.tmp-*/`（#108）。测试仍 792（CI 等价 792/790） |
 | `v6.11.0` | 上游同步（规则①）：vendor v6.11.0 逐字节（`refs/tags/v6.11.0@f2f03da8f81bea8eec6ab680809fcf106cb20041`），`lib/client.js` 两常量与 `package.json.version` 联动为 `6.11.0`；包装层 `v6.10.1-r1..r2` 两次修订按规则①归零。结构变化 **0 项**；`requirements.txt` 逐字未变 ⇒ venv 无需重建。上游要点：`image_gen.py --manifest` 支持逐项 `background` / `reference_image`（同一 manifest 内按 DAG 分波调度、生产者失败即级联）与 `gif_frames`；原生透明 contact sheet 的分格线在 ±25% 内吸附到透明沟槽；修 `style.body_fill` / `style.band_fill` 的假 fill 告警；保留 NBSP 的折行与 Windows 管道输入的 UTF-8 解码；删除过期赞助条目与 `plan-core.md` 的仓库外链接。测试仍 793（CI 等价 793/791）。 |
+| `v6.11.0-r1` | 适配 DSH 0.3.0 的工具可见性契约（#120，**运行时行为有变**）：0.3.0 删除了 `tools.resolve` 与 `register(def,{when})` 的 `when` 参数，改用 `tools.include(registry)` + 带查看者 `scope` 的 `getAll(scope)`/`get(name, scope)`——旧版本在 0.3.0 上会因装载期自检 fail-loud 而**整插件不装载**。本版按宿主能力自动择一：`resolve` 在则用步骤级 `when`（0.2.2 路径不变），否则用 `include` 注册表按查看者过滤（`scope` 判定核与缓存策略完全复用，`selected` 下未指明查看者一律不可见）。`check-dsh-compat` §7.7⑦ 改为双契约探针（真实 `ToolRuntime` 上验 `when` 或 `include`，两代皆无则报 problem），stub SDK 增 `toolsApi: include` 形态与 `./pipeline` 导出。已对 npm 0.3.0-rc.1 全树实测：`verify-plugin` 与 `check-dsh-compat` 均 OK。测试 793 → 806 |
 
 > 版本规则：`base` 镜像上游 release，包装层修订追加 `-rN`。本表只保留**最近 5 个 tag**（按发布顺序），完整历史见 [AGENTS.md](AGENTS.md) §5 与本仓库 Releases。
 

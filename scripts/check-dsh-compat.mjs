@@ -338,7 +338,7 @@ export function resolveDshModules(explicit, env = {}) {
  * @returns {{ dir: string, manifest: object, url: string } | null} 包缺失、
  *   manifest 不可解析或入口文件不存在 → null。
  */
-function entryOf(modules, name) {
+function entryOf(modules, name, subpath = '.') {
   const dir = join(modules, ...name.split('/'));
   const manifestPath = join(dir, 'package.json');
   if (!existsSync(manifestPath)) return null;
@@ -348,7 +348,7 @@ function entryOf(modules, name) {
   } catch {
     return null;
   }
-  const exported = manifest.exports?.['.'];
+  const exported = manifest.exports?.[subpath];
   const target =
     (typeof exported === 'string' ? exported : (exported?.default ?? exported?.import))
     ?? manifest.module
@@ -785,19 +785,81 @@ export async function runCompatCheck(options = {}) {
       ? undefined
       : { skillRoots: options.skillRoots };
 
-  // ── 3b. 工具可见范围（2026-11-18 迁移）唯一的宿主契约：步骤级 `when` ──
+  // ── 3b. 工具可见范围的宿主契约：两代，探测到哪代就验哪代 ──
   //
-  // 本插件只经 `tools.register(def, { when })` + 宿主 `tools.resolve({ agent, signal })`
-  // 收窄：判定器被逐工具 `await`，为真才进入本步可见集。假宿主证明不了这一点，
-  // 故在真实 ToolRuntime 上注册两个探针（when 恒 false / 恒 true）并 resolve 一次。
-  // `resolve` 缺席即宿主低于 0.2.2-alpha.2 —— 本插件（`engines.dsh >= 0.2.2-rc.1`（顶部字段））
-  // 会拒绝装载，这里必须报 problem 而不是记 note。
+  //  - **`when`（dsh-tools 0.2.2）**：`register(def, { when })` + `tools.resolve()`
+  //    每步逐个 `await`；为真才进本步可见集。
+  //  - **`include`（dsh-tools 0.3.0）**：`resolve()` 已删除，改为 `include(registry)`，
+  //    宿主每次查询把**查看者 scope** 传给被包含注册表的 `get/getAll`。
+  // 两代都没有 ⇒ 本插件（`engines.dsh >= 0.2.2-rc.1`）拒绝装载，这里必须报 problem。
+  // 假宿主证明不了这两点，故都在真实 ToolRuntime 上跑。
   try {
     const ctxScope = mount({ withSkills: false });
-    if (typeof ctxScope.tools.resolve !== 'function') {
+    if (typeof ctxScope.tools.resolve !== 'function'
+      && typeof ctxScope.tools.include === 'function'
+      && typeof ctxScope.tools.getAll === 'function') {
+      // ── 0.3.0 世代：include + 带 scope 的查询面 ──
+      const pipeline = entryOf(resolved.path, '@deepseek-ai/dsh-tools', './pipeline');
+      if (pipeline === null) {
+        problems.push('§7.7⑦ 0.3 世代探针无法进行：@deepseek-ai/dsh-tools/pipeline 不可解析（取不到 NativeToolRegistry）');
+      } else {
+        const { NativeToolRegistry } = await importModule(pipeline.url);
+        ctxScope.tools.setRoot(new NativeToolRegistry('compat-root'));
+        const before = problems.length;
+        const agentA = { id: 'compat-include-allowed' };
+        const agentB = { id: 'compat-include-denied' };
+        const definition = (toolName) => ({
+          name: toolName,
+          description: 'check-dsh-compat §7.7⑦ scope 注册表探针',
+          parameters: { type: 'object', properties: {}, additionalProperties: false },
+          output: {
+            schema: { type: 'object', properties: {}, additionalProperties: false },
+            render: () => [{ type: 'text', text: '' }],
+          },
+          execute: async () => ({}),
+        });
+        const probe = definition('compat-scope-probe');
+        const seenScopes = [];
+        const release = ctxScope.tools.include({
+          get(name, scope) {
+            seenScopes.push(scope);
+            return scope === agentA && name === probe.name ? probe : undefined;
+          },
+          getAll(scope) {
+            seenScopes.push(scope);
+            return scope === agentA ? [probe] : [];
+          },
+        });
+        try {
+          const visibleA = ctxScope.tools.getAll(agentA).map((tool) => tool.name);
+          const visibleB = ctxScope.tools.getAll(agentB).map((tool) => tool.name);
+          if (!visibleA.includes(probe.name)) {
+            problems.push('§7.7⑦ include 注册表对允许的 agent 未生效（getAll(scope) 未被采纳）');
+          }
+          if (visibleB.includes(probe.name)) {
+            problems.push('§7.7⑦ include 注册表对不允许的 agent 仍然可见（scope 未透传到被包含注册表）');
+          }
+          if (seenScopes.every((scope) => scope === undefined)) {
+            problems.push('§7.7⑦ 宿主查询未把查看者 scope 传给被包含注册表（include 契约不成立）');
+          }
+          release();
+          if (ctxScope.tools.getAll(agentA).map((tool) => tool.name).includes(probe.name)) {
+            problems.push('§7.7⑦ include 的 disposer 未移除注册表');
+          }
+          if (problems.length === before) {
+            notes.push(
+              '§7.7⑦ 工具可见范围（0.3 世代）: 真实 ToolRuntime 上 include(registry) + getAll(scope)'
+                + ' 按查看者过滤成立（允许的 agent 可见、其余不可见、disposer 可撤销）',
+            );
+          }
+        } finally {
+          release();
+        }
+      }
+    } else if (typeof ctxScope.tools.resolve !== 'function') {
       problems.push(
-        '§7.7⑦ tools.resolve() 缺席——宿主不提供步骤级可见性（需要 DSH ≥ 0.2.2-rc.1），'
-          + '本插件的 scope 收窄与引擎下限都押在它上面',
+        '§7.7⑦ 宿主既无 tools.resolve（0.2.2 的步骤级 when）也无 tools.include + tools.getAll（0.3.0 的 scope 注册表）'
+          + '——本插件的可见范围无处安放，装载期会 fail-loud',
       );
     } else {
       const before = problems.length;
