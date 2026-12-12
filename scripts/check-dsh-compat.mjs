@@ -1289,6 +1289,14 @@ async function cliMain(argv) {
     );
     process.exit(1);
   }
+  // §7.7① 要在本进程里**真装载**插件入口，而入口的裸导入/兜底通道只认
+  // `DSH_NODE_MODULES` 等 env（`locateDshModules` 没有「显式参数」这一级）。
+  // 只给 `--dsh-modules` 时，脚本自己找得到 SDK，插件却找不到 ⇒ 红的是调用方式，
+  // 不是插件（实测：profile 树可用时被掩盖，改用宿主自带树就暴露）。故把显式参数
+  // 补进 env 的**最低优先**位置；已有 env 时不动它。
+  if (options.dshModules !== undefined && !process.env.DSH_NODE_MODULES) {
+    process.env.DSH_NODE_MODULES = options.dshModules;
+  }
   const result = await runCompatCheck({
     dshModules: options.dshModules,
     skillRoots: options.skillRoots,
