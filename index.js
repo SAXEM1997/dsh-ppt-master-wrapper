@@ -20,7 +20,7 @@ import { createRequire } from 'node:module';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
-import { mountToolScope, assertWhenCapable } from './lib/scope-host.js';
+import { createScopeRegistry, mountToolScope, resolveVisibilityMode } from './lib/scope-host.js';
 import { createSkillProvider, parseFrontmatter } from './lib/skill-provider.js';
 import { createTools } from './lib/tools.js';
 import { assembleInjectionBag, effectiveInterpreter, snapshotVenvConfig } from './lib/venv.js';
@@ -506,19 +506,31 @@ export function apply(ctx, opts) {
   // Method form here too, for the same traceable-`this` reason as above.
   const toolDefinitions = createTools({ skillRoots: bag.skillRoots, venv: venvSource, templates: templatesSource });
 
-  // 工具可见范围（`docs/superpowers/specs/2026-11-18-tool-scope-when-design.md`）。
-  // 唯一路径是宿主**步骤级** `when`：`register(def, { when })` 后由 `tools.resolve()`
-  // 每步逐个判定。故先自检 `tools.resolve` 在场（0.2.1 会静默忽略第二参 ⇒ selected
-  // 失效且无报错，必须 fail-loud），再挂载判定器，最后带 `when` 注册。
+  // 工具可见范围：两代宿主契约，先探测再按代装配（`lib/scope-host.js` 头注有对照表）。
+  //  - `when` 世代（0.2.2）：`register(def, { when })`，宿主每步 `tools.resolve()` 逐个问；
+  //  - `include` 世代（0.3.0）：`resolve()` 已删除，改为把三个工具放进自建注册表并
+  //    `tools.include(...)`，宿主每次查询把查看者 scope 传进来。
+  // 两代都没有 ⇒ fail-loud（更早的宿主会静默忽略 `when` 第二参，selected 失效且无报错）。
   // `scopeConfig` 传的是**原始 volatile 引用容器**：宿主对 volatile-only 配置变更不重挂
-  // 插件（`cordis-plugin-loader` 的 `_commitVolatile()`），故 `when` 每次现读，绝不拍平。
-  assertWhenCapable(tools);
+  // 插件（`cordis-plugin-loader` 的 `_commitVolatile()`），故判定每次现读，绝不拍平。
+  const visibility = resolveVisibilityMode(tools);
   const scopeHandle = mountToolScope(ctx, {
     scopeConfig: opts?.scope,
     warn: (message) => console.warn(message),
   });
-  for (const tool of toolDefinitions) {
-    tools.register(tool, { when: scopeHandle.when });
+  if (visibility === 'when') {
+    for (const tool of toolDefinitions) {
+      tools.register(tool, { when: scopeHandle.when });
+    }
+  } else {
+    const scopeRegistry = createScopeRegistry({
+      visibleToScope: scopeHandle.visibleToScope,
+      definitions: toolDefinitions,
+    });
+    const removeInclusion = tools.include(scopeRegistry);
+    if (typeof ctx.effect === 'function') {
+      ctx.effect(() => () => removeInclusion(), `${name}: tool scope registry`);
+    }
   }
   // 判定器持有注册表引用与异步精化的缓存，插件卸载时显式释放。
   if (typeof ctx.effect === 'function') {

@@ -257,32 +257,65 @@ function checkSkillLinks(skillDir, skillName, skillText) {
  *
  * provider 注册 throw（frontmatter fail-loud 契约）→ **捕获转 problems，不上抛**。
  *
+ * `toolsApi` 决定 mock 提供哪一代可见范围契约——**两代各跑一次**：只给 `resolve` 时
+ * 插件必须走 `when` 世代，只给 `include` 时必须走 `include` 世代。若 mock 同时给两者，
+ * `when` 恒胜、`include` 分支永不可达（实测过），等于没测。
+ *
+ * @param {{ toolsApi?: 'when'|'include' }} [options]
  * @returns {object|null} 已实例化的 provider（供 list/get 往返），不可用 → null。
  */
-function checkRegistration(root, problems) {
-  const registered = { providers: [], tools: [], when: [] };
+function checkRegistration(root, problems, options = {}) {
+  const toolsApi = options.toolsApi === 'include' ? 'include' : 'when';
+  const label = toolsApi === 'when' ? 'when 世代' : 'include 世代';
+  const registered = { providers: [], tools: [], when: [], included: [] };
   const ctx = {
     skills: { registerProvider: (factory) => registered.providers.push(factory) },
     tools: {
-      register: (tool, options) => {
+      register: (tool, opts) => {
         registered.tools.push(tool);
-        registered.when.push(options?.when);
+        registered.when.push(opts?.when);
       },
-      // 0.2.2+ 宿主契约（本插件 scope 的唯一机制）：探针只需在场，不在此处解析。
-      resolve: async () => ({ view: () => new Map() }),
+      // 只暴露该代的方法：0.2.2 有 `resolve`、0.3.0 只有 `include`+`getAll`。
+      ...(toolsApi === 'when'
+        ? { resolve: async () => ({ view: () => new Map() }) }
+        : {
+          include: (registry) => {
+            registered.included.push(registry);
+            return () => {
+              const index = registered.included.indexOf(registry);
+              if (index !== -1) registered.included.splice(index, 1);
+            };
+          },
+          getAll: () => [],
+        }),
     },
   };
   try {
     apply(ctx, { skillRoots: [root] });
   } catch (error) {
-    problems.push(`apply 注册失败（provider fail-loud，转为 problems 不上抛）: ${error.message}`);
+    problems.push(`apply 注册失败（${label}，provider fail-loud，转为 problems 不上抛）: ${error.message}`);
     return null;
   }
 
-  const names = registered.tools.map((tool) => tool?.name);
-  if (registered.tools.length !== EXPECTED_TOOLS.length || EXPECTED_TOOLS.some((n, i) => names[i] !== n)) {
+  // 两代装配只应发生其中一种：`when` 世代逐个 register，`include` 世代一次 include。
+  const viaWhen = registered.tools.length > 0;
+  const viaInclude = registered.included.length > 0;
+  if (viaWhen === viaInclude) {
     problems.push(
-      `mock ctx 注册工具不符（期望 ${EXPECTED_TOOLS.join('/')}，实际 ${names.join('/') || '无'}）`,
+      `${label}装配面异常：register ${registered.tools.length} 个 / include ${registered.included.length} 个`
+        + '（应恰有一种生效）',
+    );
+  } else if (toolsApi === 'when' && !viaWhen) {
+    problems.push(`${label}下未走 register(def,{when})——宿主有 resolve 却改用了别的装配面`);
+  } else if (toolsApi === 'include' && !viaInclude) {
+    problems.push(`${label}下未走 tools.include(registry)——宿主无 resolve 却仍按 when 装配`);
+  }
+
+  const definitions = viaInclude ? registered.included[0].getAll() : registered.tools;
+  const names = definitions.map((tool) => tool?.name);
+  if (names.length !== EXPECTED_TOOLS.length || EXPECTED_TOOLS.some((n, i) => names[i] !== n)) {
+    problems.push(
+      `${label}注册工具不符（期望 ${EXPECTED_TOOLS.join('/')}，实际 ${names.join('/') || '无'}）`,
     );
   }
   registered.tools.forEach((tool, index) => {
@@ -290,7 +323,7 @@ function checkRegistration(root, problems) {
       problems.push(`工具 ${tool?.name} 注册时未带 when 判定（步骤级可见性失效）`);
     }
   });
-  for (const tool of registered.tools) {
+  for (const tool of definitions) {
     const schema = tool?.output?.schema;
     const shapeOk =
       schema !== null && typeof schema === 'object'
@@ -639,7 +672,9 @@ export async function runVerify(root, opts = {}) {
   }
 
   // ⑨ mock ctx 驱动真实 index.js：3 工具注册 + schema 形态 + list/get 往返
-  const provider = checkRegistration(absoluteRoot, problems);
+  // 两代各跑一次：mock 只提供该代的方法，装配面必须跟着换（只跑一代等于没测另一代）。
+  const provider = checkRegistration(absoluteRoot, problems, { toolsApi: 'when' });
+  checkRegistration(absoluteRoot, problems, { toolsApi: 'include' });
   if (provider !== null) await checkRoundtrip(provider, problems);
 
   // ⑥ 方向性 skill 面全量逐字节比对

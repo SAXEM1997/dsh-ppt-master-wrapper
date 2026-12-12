@@ -29,8 +29,8 @@ import * as venv from '../lib/venv.js';
 const fixtureRoot = join(dirname(fileURLToPath(import.meta.url)), 'fixtures', 'skills-fixture');
 
 /** 记录注册调用的 mock ctx；`skills` 缺省存在，`tools` 由参数决定是否携带。 */
-function makeCtx({ skills = true, tools = true, whenCapable = true } = {}) {
-  const calls = { providers: [], tools: [], whens: [] };
+function makeCtx({ skills = true, tools = true, whenCapable = true, toolsApi = 'when' } = {}) {
+  const calls = { providers: [], tools: [], whens: [], included: [] };
   const ctx = {};
   if (skills) ctx.skills = { registerProvider: (factory) => calls.providers.push(factory) };
   if (tools) {
@@ -39,7 +39,20 @@ function makeCtx({ skills = true, tools = true, whenCapable = true } = {}) {
         calls.tools.push(tool);
         calls.whens.push(options?.when);
       },
-      ...(whenCapable ? { resolve: async () => ({ view: () => new Map() }) } : {}),
+      // 0.2.2 世代：步骤级 resolve；0.3.0 世代：include + 带 scope 的查询面。
+      ...(whenCapable && toolsApi === 'when' ? { resolve: async () => ({ view: () => new Map() }) } : {}),
+      ...(whenCapable && toolsApi === 'include'
+        ? {
+            include: (registry) => {
+              calls.included.push(registry);
+              return () => {
+                const index = calls.included.indexOf(registry);
+                if (index !== -1) calls.included.splice(index, 1);
+              };
+            },
+            getAll: () => [],
+          }
+        : {}),
     };
   }
   return { ctx, calls };
@@ -129,6 +142,43 @@ test('apply: 宿主缺 tools.resolve ⇒ fail-loud（不允许 when 被静默忽
       /tools\.resolve/,
       '0.2.1 会静默忽略 when 第二参，必须拒绝装载而不是装作收窄成功',
     );
+  } finally {
+    await cleanup();
+  }
+});
+
+test('apply: 0.3 世代宿主（无 resolve、有 include）⇒ 走自建注册表，不再注册工具', async () => {
+  const { root, cleanup } = await makePositiveRoot();
+  try {
+    const { ctx, calls } = makeCtx({ toolsApi: 'include' });
+    apply(ctx, { skillRoots: [root] });
+
+    assert.equal(calls.tools.length, 0, 'include 世代不应再逐个 register（可见性改由注册表过滤）');
+    assert.equal(calls.included.length, 1, '必须恰好 include 一个注册表');
+    const registry = calls.included[0];
+    assert.equal(typeof registry.get, 'function');
+    assert.equal(typeof registry.getAll, 'function');
+
+    // 默认 global：任意查看者（含未指明）都看得见三个工具。
+    const names = registry.getAll(undefined).map((tool) => tool.name).sort();
+    assert.deepEqual(names, ['ppt_master_check_env', 'ppt_master_info', 'ppt_master_setup_deps']);
+    assert.deepEqual(registry.getAll({ id: 'any' }).map((tool) => tool.name).sort(), names);
+  } finally {
+    await cleanup();
+  }
+});
+
+test('apply: 0.3 世代 + selected ⇒ 未指明查看者与名单外 agent 一律不可见', async () => {
+  const { root, cleanup } = await makePositiveRoot();
+  try {
+    const { ctx, calls } = makeCtx({ toolsApi: 'include' });
+    apply(ctx, { skillRoots: [root], scope: { mode: 'selected', workspaceIds: ['w1'] } });
+    const registry = calls.included[0];
+
+    assert.deepEqual(registry.getAll(undefined), [], '未指明查看者 ⇒ fail-closed（与 0.2 的步外不可执行对齐）');
+    assert.equal(registry.get('ppt_master_info', undefined), undefined);
+    // workspaceRegistry 未注入 ⇒ 任何 agent 都不命中（fail-closed，且不抛）
+    assert.deepEqual(registry.getAll({ id: 'a1', session: { header: { cwd: '/x' } } }), []);
   } finally {
     await cleanup();
   }

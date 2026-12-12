@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 
-import { assertWhenCapable, mountToolScope } from '../lib/scope-host.js';
+import { mountToolScope, resolveVisibilityMode } from '../lib/scope-host.js';
 
 /**
  * 步骤级可见性（2026-11-18 迁移）：`mountToolScope` 产出的 `when(context)` 是唯一
@@ -75,10 +75,15 @@ function deferred() {
 const tick = () => new Promise((done) => setImmediate(done));
 const agent = (id, cwd) => ({ id, session: { header: cwd === undefined ? {} : { cwd } } });
 
-test('assertWhenCapable: 缺 tools.resolve 即抛命名错误（0.2.1 会静默忽略 when）', () => {
-  assert.throws(() => assertWhenCapable({ register() {} }), /tools\.resolve/);
-  assert.throws(() => assertWhenCapable(undefined), /DSH ≥ 0\.2\.2-rc\.1/);
-  assert.doesNotThrow(() => assertWhenCapable({ resolve: async () => ({}) }));
+test('resolveVisibilityMode: when 世代 → 0.3 的 include 世代 → 两者皆无即抛', () => {
+  assert.equal(resolveVisibilityMode({ resolve: async () => ({}) }), 'when');
+  // 0.2.2 同时具备 include 也仍走 when（先探测的世代优先，避免两代混用）
+  assert.equal(resolveVisibilityMode({ resolve: async () => ({}), include() {}, getAll() {} }), 'when');
+  assert.equal(resolveVisibilityMode({ register() {}, include() {}, getAll() {} }), 'include');
+  // 半套 include（缺 getAll）不算能力：宿主查询面不完整
+  assert.throws(() => resolveVisibilityMode({ include() {} }), /tools\.include/);
+  assert.throws(() => resolveVisibilityMode({ register() {} }), /tools\.resolve/);
+  assert.throws(() => resolveVisibilityMode(undefined), /tools\.include/);
 });
 
 test('global: when 恒 true，且完全不读注册表', () => {
