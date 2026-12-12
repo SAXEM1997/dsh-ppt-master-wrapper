@@ -153,7 +153,7 @@ GUI 侧边栏 **插件页 → 已安装 → `dsh-ppt-master-wrapper`** → 包�
 
 宿主下限：`scope` 依赖宿主的**可见性契约**，两代都支持——0.2.2 的步骤级 `when`（`tools.register(def, { when })` + `tools.resolve`），以及 0.3.0 起取代它的 `tools.include(registry)` + 带查看者 `scope` 的 `getAll(scope)`/`get(name, scope)`。宿主若两代都没有（如 0.2.1 会静默忽略 `when`），本版本 `engines.dsh` 声明下限并在装载期 fail-loud，不会出现"配了 selected 却全可见"的静默失效。
 
-已知限制：只收窄**工具**不收窄技能条目；判定使用会话的 `cwd`（宿主在创建时写入，之后一般不变）；符号链接的 `cwd` 首步可能不可见，异步规范化后下一步恢复；隐藏工具的调用会以宿主 `UNKNOWN_TOOL` 失败（不再有自定义拒绝文案）；已删除工作区的 id 被忽略；`selected` 下未指明查看者时一律不可见，故宿主在**没有查看者**的通道里看不到这些工具（例如按名单校验的 `tools.restrict({ allow })` 会把它们当未知工具、重名检查推迟到组装期）——这是 fail-closed 的代价，不是缺陷；市场截图 `assets/screenshot-1-config-card.png` 待重制（卡片新增了可见范围节）。
+已知限制：只收窄**工具**不收窄技能条目；判定使用会话的 `cwd`（宿主在创建时写入，之后一般不变）；符号链接的 `cwd` 首步可能不可见，异步规范化后下一步恢复；隐藏工具的调用会以宿主 `UNKNOWN_TOOL` 失败（不再有自定义拒绝文案）；已删除工作区的 id 被忽略；0.3.0 宿主上的 `selected` 端到端尚未做真机验收（结论来自宿主契约检查）；`selected` 下未指明查看者时一律不可见，故宿主在**没有查看者**的通道里看不到这些工具（例如按名单校验的 `tools.restrict({ allow })` 会把它们当未知工具、重名检查推迟到组装期）——这是 fail-closed 的代价，不是缺陷；市场截图 `assets/screenshot-1-config-card.png` 待重制（卡片新增了可见范围节）。
 
 ### profile patch（等价通道）
 
@@ -227,7 +227,7 @@ dsh-ppt-master-wrapper/
 ├── lib/                              # 客户端半边 / 工具 / venv / skill provider / scope
 ├── skills/ppt-master/                # ★ 上游 vendor 树（逐字节，零改写）
 ├── scripts/                          # sync-upstream / verify-plugin / check-dsh-compat
-├── tests/                            # node:test 全套（793 用例）
+├── tests/                            # node:test 全套（806 用例）
 ├── docs/superpowers/                 # 设计与计划文档（开发史）
 ├── .github/                          # CI 与 issue/PR 模板
 └── README / AGENTS.md / CONTRIBUTING.md / NOTICE / LICENSE
@@ -241,11 +241,11 @@ dsh-ppt-master-wrapper/
 
 ```bash
 node scripts/check-dsh-compat.mjs     # 契约检查：spec §7.7 六项（+⑦）设计成立性前置
-node --test tests/*.test.mjs          # 全套测试（CI 等价 793/791（2 条 skip）；本机真实 SDK 环境另有 11 条环境红，签名见 AGENTS §4；若存在 `~/.ppt-master/.env` 再加 1 条 `envFileExists`）
+node --test tests/*.test.mjs          # 全套测试（CI 等价 806/804（2 条 skip）；本机真实 SDK 环境另有 11 条环境红，签名见 AGENTS §4；若存在 `~/.ppt-master/.env` 再加 1 条 `envFileExists`）
 node scripts/verify-plugin.mjs --upstream .upstream/refs/tags/<ref>@<sha>   # 完整性校验（需缓存目录）
 ```
 
-无宿主 SDK 的机器（含 CI）：`node tests/helpers/stub-sdk.mjs .ci-stub` 建默认 stub 树，以 `DSH_NODE_MODULES=$PWD/.ci-stub/node_modules` 跑前两条（预期 793/791/2 skip，skip 为显式声明）；机制与红灯形态见 [AGENTS.md](AGENTS.md) §4，CI 见 `.github/workflows/ci.yml`。
+无宿主 SDK 的机器（含 CI）：`node tests/helpers/stub-sdk.mjs .ci-stub` 建默认 stub 树，以 `DSH_NODE_MODULES=$PWD/.ci-stub/node_modules` 跑前两条（预期 806/804/2 skip，skip 为显式声明）；机制与红灯形态见 [AGENTS.md](AGENTS.md) §4，CI 见 `.github/workflows/ci.yml`。
 
 ## 版本历史
 
@@ -255,7 +255,7 @@ node scripts/verify-plugin.mjs --upstream .upstream/refs/tags/<ref>@<sha>   # �
 | `v6.10.1-r1` | 个人母版库外置（#94，**运行时行为有变**）：`templates.localPath` 新配置叶（volatile），装载期把包内 `skills/ppt-master/templates/local` 维护成指向用户目录的链接，插件更新后个人模板仍在；改路径保存即重指、旧目录原地不动；非空真目录不删不搬（`degraded/not-empty`）；把路径指回 `skills/ppt-master/` 即判关闭（`disabled`），pnpm isolated 布局零写入拒绝（`shared-store`）。新增内存合成技能 `ppt-create-template`（路由到上游 `workflows/create-template.md`，不重述规则）。`ppt_master_info` 增 `templates` 小节与 `templates:` 行；卡片增路径字段。`lib/venv.js` 抽出 `expandHomePath()` 供 `venv.path` 与 `templates.localPath` 共用。链接换位先暂存后改名，建链接失败不丢包内占位；重叠判定含 `..` 与软链别名。测试 733 → 783 |
 | `v6.10.1-r2` | 文档排版与发布校验收口（**无运行时行为变更**）：发布产物校验窗口放宽到约 19.5 分钟、超时打印最后一次 npm 错误（#104）；双语 README 版本表删除表体内空行，恢复为单张连续表（#106，#105 报告）；新增 `scripts/check-docs.mjs` 文档表格体检——表体内空行、表格行单元格数多于表头（渲染器静默丢弃多余单元格），扫根目录 `*.md` + `docs/**` + `.github/**`（#107/#109/#110/#111/#112/#113/#114，四轮独立复审后改为一次性分类的线性实现，判定以 GitHub 渲染为准）；顺带修掉 `AGENTS.md` 两行表格里未转义的竖线（此前被 GitHub 截断）；删除误提交的 CI 日志缓存并忽略 `.tmp-*/`（#108）。测试仍 792（CI 等价 792/790） |
 | `v6.11.0` | 上游同步（规则①）：vendor v6.11.0 逐字节（`refs/tags/v6.11.0@f2f03da8f81bea8eec6ab680809fcf106cb20041`），`lib/client.js` 两常量与 `package.json.version` 联动为 `6.11.0`；包装层 `v6.10.1-r1..r2` 两次修订按规则①归零。结构变化 **0 项**；`requirements.txt` 逐字未变 ⇒ venv 无需重建。上游要点：`image_gen.py --manifest` 支持逐项 `background` / `reference_image`（同一 manifest 内按 DAG 分波调度、生产者失败即级联）与 `gif_frames`；原生透明 contact sheet 的分格线在 ±25% 内吸附到透明沟槽；修 `style.body_fill` / `style.band_fill` 的假 fill 告警；保留 NBSP 的折行与 Windows 管道输入的 UTF-8 解码；删除过期赞助条目与 `plan-core.md` 的仓库外链接。测试仍 793（CI 等价 793/791）。 |
-| `v6.11.0-r1` | 适配 DSH 0.3.0 的工具可见性契约（#120，**运行时行为有变**）：0.3.0 删除了 `tools.resolve` 与 `register(def,{when})` 的 `when` 参数，改用 `tools.include(registry)` + 带查看者 `scope` 的 `getAll(scope)`/`get(name, scope)`——旧版本在 0.3.0 上会因装载期自检 fail-loud 而**整插件不装载**。本版按宿主能力自动择一：`resolve` 在则用步骤级 `when`（0.2.2 路径不变），否则用 `include` 注册表按查看者过滤（`scope` 判定核与缓存策略完全复用，`selected` 下未指明查看者一律不可见）。`check-dsh-compat` §7.7⑦ 改为双契约探针（真实 `ToolRuntime` 上验 `when` 或 `include`，两代皆无则报 problem），stub SDK 增 `toolsApi: include` 形态与 `./pipeline` 导出。已对 npm 0.3.0-rc.1 全树实测：`verify-plugin` 与 `check-dsh-compat` 均 OK。测试 793 → 806 |
+| `v6.11.0-r1` | 适配 DSH 0.3.0 的工具可见性契约（#120，**运行时行为有变**）：0.3.0 删除了 `tools.resolve` 与 `register(def,{when})` 的 `when` 参数，改用 `tools.include(registry)` + 带查看者 `scope` 的 `getAll(scope)`/`get(name, scope)`——旧版本在 0.3.0 上会因装载期自检 fail-loud 而**整插件不装载**。本版按宿主能力自动择一：`resolve` 在则用步骤级 `when`（0.2.2 路径不变），否则用 `include` 注册表按查看者过滤（`scope` 判定核与缓存策略完全复用，`selected` 下未指明查看者一律不可见）。`check-dsh-compat` §7.7⑦ 改为双契约探针（真实 `ToolRuntime` 上验 `when` 或 `include`，两代皆无则报 problem），stub SDK 增 `toolsApi: include` 形态与 `./pipeline` 导出。已对 npm 0.3.0-rc.1 全树实测：`verify-plugin` problems 0，`check-dsh-compat` OK（该树缺 `superpowers-dsh`，故 warnings 1）。测试 793 → 806 |
 
 > 版本规则：`base` 镜像上游 release，包装层修订追加 `-rN`。本表只保留**最近 5 个 tag**（按发布顺序），完整历史见 [AGENTS.md](AGENTS.md) §5 与本仓库 Releases。
 
