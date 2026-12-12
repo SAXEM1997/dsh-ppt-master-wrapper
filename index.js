@@ -517,6 +517,7 @@ export function apply(ctx, opts) {
   const scopeHandle = mountToolScope(ctx, {
     scopeConfig: opts?.scope,
     warn: (message) => console.warn(message),
+    mode: visibility,
   });
   if (visibility === 'when') {
     for (const tool of toolDefinitions) {

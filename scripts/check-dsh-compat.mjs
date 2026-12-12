@@ -793,8 +793,22 @@ export async function runCompatCheck(options = {}) {
   //    宿主每次查询把**查看者 scope** 传给被包含注册表的 `get/getAll`。
   // 两代都没有 ⇒ 本插件（`engines.dsh >= 0.2.2-rc.1`）拒绝装载，这里必须报 problem。
   // 假宿主证明不了这两点，故都在真实 ToolRuntime 上跑。
+  //
+  // 探测刻意**不复用**插件的 `resolveVisibilityMode()`：本脚本是契约检查器，判据必须
+  // 来自宿主本身；若复用被测代码，插件把代际判反时检查器会跟着判反而全绿。
   try {
     const ctxScope = mount({ withSkills: false });
+    /** 探针工具定义：两代探针只差一句 description，其余逐字相同。 */
+    const probeDefinition = (toolName, description) => ({
+      name: toolName,
+      description,
+      parameters: { type: 'object', properties: {}, additionalProperties: false },
+      output: {
+        schema: { type: 'object', properties: {}, additionalProperties: false },
+        render: () => [{ type: 'text', text: '' }],
+      },
+      execute: async () => ({}),
+    });
     if (typeof ctxScope.tools.resolve !== 'function'
       && typeof ctxScope.tools.include === 'function'
       && typeof ctxScope.tools.getAll === 'function') {
@@ -808,17 +822,7 @@ export async function runCompatCheck(options = {}) {
         const before = problems.length;
         const agentA = { id: 'compat-include-allowed' };
         const agentB = { id: 'compat-include-denied' };
-        const definition = (toolName) => ({
-          name: toolName,
-          description: 'check-dsh-compat §7.7⑦ scope 注册表探针',
-          parameters: { type: 'object', properties: {}, additionalProperties: false },
-          output: {
-            schema: { type: 'object', properties: {}, additionalProperties: false },
-            render: () => [{ type: 'text', text: '' }],
-          },
-          execute: async () => ({}),
-        });
-        const probe = definition('compat-scope-probe');
+        const probe = probeDefinition('compat-scope-probe', 'check-dsh-compat §7.7⑦ scope 注册表探针');
         const seenScopes = [];
         const release = ctxScope.tools.include({
           get(name, scope) {
@@ -842,14 +846,24 @@ export async function runCompatCheck(options = {}) {
           if (seenScopes.every((scope) => scope === undefined)) {
             problems.push('§7.7⑦ 宿主查询未把查看者 scope 传给被包含注册表（include 契约不成立）');
           }
+          // 执行期按名字取条目走 `get(name, scope)`（`ToolsService.execute` → root.get）；
+          // 只验 `getAll` 会漏掉「列举按 scope、取用不按 scope」的宿主，症状是调用即 UNKNOWN_TOOL。
+          const fetched = ctxScope.tools.get(probe.name, agentA);
+          if (fetched === undefined || fetched.name !== probe.name) {
+            problems.push('§7.7⑦ include 注册表的 get(name, scope) 未按查看者解析（执行期会 UNKNOWN_TOOL）');
+          }
+          if (ctxScope.tools.get(probe.name, agentB) !== undefined) {
+            problems.push('§7.7⑦ include 注册表对不允许的 agent 仍可 get(name, scope)');
+          }
           release();
           if (ctxScope.tools.getAll(agentA).map((tool) => tool.name).includes(probe.name)) {
             problems.push('§7.7⑦ include 的 disposer 未移除注册表');
           }
           if (problems.length === before) {
             notes.push(
-              '§7.7⑦ 工具可见范围（0.3 世代）: 真实 ToolRuntime 上 include(registry) + getAll(scope)'
-                + ' 按查看者过滤成立（允许的 agent 可见、其余不可见、disposer 可撤销）',
+              '§7.7⑦ 工具可见范围（0.3 世代）: 真实 ToolRuntime 上 include(registry) + getAll(scope)/'
+                + 'get(name, scope) 按查看者过滤成立（允许的 agent 可见且可按名取用、其余两者皆空、'
+                + 'disposer 可撤销）',
             );
           }
         } finally {
@@ -865,16 +879,7 @@ export async function runCompatCheck(options = {}) {
       const before = problems.length;
       const agent = { id: 'compat-when-probe' };
       const signal = new AbortController().signal;
-      const definition = (toolName) => ({
-        name: toolName,
-        description: 'check-dsh-compat §7.7⑦ 步骤级可见性探针',
-        parameters: { type: 'object', properties: {}, additionalProperties: false },
-        output: {
-          schema: { type: 'object', properties: {}, additionalProperties: false },
-          render: () => [{ type: 'text', text: '' }],
-        },
-        execute: async () => ({}),
-      });
+      const definition = (toolName) => probeDefinition(toolName, 'check-dsh-compat §7.7⑦ 步骤级可见性探针');
       let seenContext;
       const releaseHidden = ctxScope.tools.register(definition('compat-when-hidden'), {
         when: (context) => {
