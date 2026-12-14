@@ -45,25 +45,25 @@ From the flat list, pick **3–6 candidates**: cover both genders when the local
 
 **Default / Edit Native — one-shot interaction (mandatory)**: send one message that resolves all five decisions with a recommended value each; never split into rounds. Run `powerpoint_video.py --check` before offering automatic video export (an explicit slideshow-capture choice skips the check and uses the manual handoff). **Cloned-voice fast path**: when the user mentioned a cloned voice or "my own voice", in any language, with a `voice_id`, skip the recommendation list, pin the named provider and `voice_id`, and confirm only rate + embed + video. "Embed" means SVG re-export for Generate or `svg_to_pptx.py --roundtrip --recorded-narration audio` for Edit Native.
 
-**Message template** (Chinese; translate to the user's chat language):
+**Message template** (translate to the user's chat language):
 
-> 检测到 notes 主语言为 **<语言>**（locale: `<locale>`）。基于 deck 调性（<风格>），我推荐以下配置：
+> The notes are mainly in **<language>** (`<locale>`). For this <tone> deck, I recommend the following settings.
 >
-> **生成模式**：⭐ 推荐 `<edge|elevenlabs|minimax|qwen|cosyvoice|openai>`（理由：<一句话>）。
+> **Provider** — ⭐ `<edge|elevenlabs|minimax|qwen|cosyvoice|openai>` (<one reason>).
 >
-> **音色**：
-> - **[1] <ShortName>** — <性别·调性·适用场景> ⭐ **推荐**
-> - [2] <ShortName> — <性别·调性·适用场景>
-> - [3] <ShortName> — <性别·调性·适用场景>
-> - 也可直接输入清单中的其他 ShortName。
+> **Voice**
+> - **[1] <ShortName>** — <gender · tone · use case> ⭐ **Recommended**
+> - [2] <ShortName> — <gender · tone · use case>
+> - [3] <ShortName> — <gender · tone · use case>
+> - You can also enter any other ShortName from the list.
 >
-> **语速/风格参数**：⭐ 推荐 `<rate or provider defaults>`（理由：<一句话>）。
+> **Rate and style** — ⭐ `<rate or provider defaults>` (<one reason>).
 >
-> **生成完是否重新导出嵌入音频的 PPTX**：⭐ 推荐 **是**（一次到位，自动按音频时长设页面停留）。
+> **Embed audio in a new PPTX?** ⭐ **Yes**, with slide timings set from the recordings.
 >
-> **带音频 PPTX 完成后是否继续导出视频**：⭐ 推荐 **原生编码**（本机 Windows PowerPoint 2016+ 可用时）。需要录下实际放映声音时可选 **实时放映录制**。
+> **Export video too?** ⭐ **Native export** when Windows PowerPoint 2016+ is available locally. Choose **live slideshow capture** to record the actual playback sound.
 >
-> 直接回"好"用全部推荐值，或告诉我想改的部分（如"音色 2，语速 -5%"或"用 MiniMax 的 voice_id xxx"）。
+> Reply "OK" to accept all recommendations or specify changes, such as "voice 2, rate -5%" or "use MiniMax voice_id xxx".
 
 **Recommended-value rules**: mode — `edge` by default, the user's named provider/voice otherwise; never recommend audio-only providers/modes (Qwen, OpenAI, CosyVoice audio-only) when page-local SRT, subtitle animation, or video subtitles are needed. If the user insists, state that only audio is delivered. Voice — the Step 2 candidate that best fits the tone. Rate — edge `+0%`; `-5%` for dense notes (>4 long sentences per page), `+5%` for short tight notes, anything beyond needs a stated reason; cloud providers keep defaults unless asked. Embed — yes unless the user has a customized PPTX they do not want overwritten. Video — native encoding when `--check` succeeds; slideshow capture only on explicit choice; when automation is unavailable, deliver the narrated PPTX and never switch to screen recording or a third-party renderer.
 
@@ -79,10 +79,11 @@ python3 skills/ppt-master/scripts/notes_to_audio.py <project_path> --voice <Shor
 python3 skills/ppt-master/scripts/notes_to_audio.py <project_path> --provider <elevenlabs|minimax|qwen|cosyvoice|openai> --voice-id <id> [provider model flag]
 
 # 2A. Only when narration-cue sync is selected and page SRT + animations.json exist
-python3 skills/ppt-master/scripts/narration_sync.py animations <project_path> --narration-start-floor 0.8 --narration-padding 0.5 --force
+python3 skills/ppt-master/scripts/narration_sync.py animations <project_path> --inherit-motion-from "<base_postflight_report>" --narration-start-floor 0.8 --narration-padding 0.5 --force
 
-# 2B. Re-export with audio embedded (Quick adds --quick-generate --with-notes; the native-export
-#     mix branch also passes --conversion-trace <final_narrated_trace>)
+# 2B. Re-export with audio embedded (Quick adds --quick-generate --with-notes; repeat
+#     --native-charts-and-tables if the base export required it, since --inherit-motion-from does
+#     not inherit it; the native-export mix branch also passes --conversion-trace <final_narrated_trace>)
 python3 skills/ppt-master/scripts/svg_to_pptx.py <project_path> --recorded-narration audio --narration-start-floor 0.8 --narration-padding 0.5 --inherit-motion-from "<base_postflight_report>"
 #     narration-independent custom motion: add --animation-config animations.json; all-motion-off: --no-animations instead of --inherit-motion-from
 
@@ -115,7 +116,7 @@ Pacing defaults are `narration_start_floor=0.8` s and `narration_padding=0.5` s 
 
 | Caller | After audio generation |
 |---|---|
-| Generate PPTX | Derive narration-cued motion when selected; otherwise pass canonical motion, inherit base motion, or use explicit all-motion-off. Export with `--recorded-narration audio` (Quick also `--quick-generate --with-notes`). Native video uses conversion trace plus raw export and cue mix as required; explicit capture returns the narrated PPTX for the handoff, skips trace-only sound work and mixing, then aligns subtitles against the accepted capture |
+| Generate PPTX | Derive narration-cued motion when selected; otherwise pass canonical motion, inherit base motion, or use explicit all-motion-off. Export with `--recorded-narration audio` (Quick also `--quick-generate --with-notes`; repeat `--native-charts-and-tables` whenever the base export used it). Native video uses conversion trace plus raw export and cue mix as required; explicit capture returns the narrated PPTX for the handoff, skips trace-only sound work and mixing, then aligns subtitles against the accepted capture |
 | Edit Native PPTX | Return to [`edit-native-pptx`](../edit-native-pptx.md) §7 and export with `--roundtrip --recorded-narration audio --use-narration-timings`; native video passes the final PPTX to `powerpoint_video.py`; explicit capture uses the same handoff and skips mixing |
 
 ---
