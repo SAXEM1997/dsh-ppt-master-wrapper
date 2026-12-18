@@ -29,6 +29,7 @@ from pptx import Presentation
 
 from pptx_embedded_fonts import (
     FONT_CONTENT_TYPE,
+    FONT_PRESENTATION_ATTRIBUTES,
     FONT_REL_TYPE,
     PML_NS as EMBEDDED_FONT_PML_NS,
     REL_NS as EMBEDDED_FONT_REL_NS,
@@ -3339,10 +3340,8 @@ def _append_shape_to_runtime_slide(
     _slide_sp_tree(state).append(clone)
 
 
-def _presentation_slide_size_emu(extract_dir: Path) -> tuple[int, int]:
+def _presentation_slide_size_emu(root: ET.Element) -> tuple[int, int]:
     """Return the package slide size in EMU."""
-    presentation_path = extract_dir / "ppt" / "presentation.xml"
-    root = ET.parse(presentation_path).getroot()
     slide_size = root.find(f"{{{PML_NS}}}sldSz")
     if slide_size is None:
         raise TemplateStructureError("presentation.xml has no p:sldSz")
@@ -4284,7 +4283,8 @@ def _apply_explicit_layout_structure(
     )
     states = _template_runtime_slides(extract_dir, specs, conversion_traces)
     states_by_slide = {state.spec.slide_num: state for state in states}
-    slide_size_emu = _presentation_slide_size_emu(extract_dir)
+    presentation_root = ET.parse(extract_dir / "ppt" / "presentation.xml").getroot()
+    slide_size_emu = _presentation_slide_size_emu(presentation_root)
 
     expected_backgrounds: dict[str, str | None] = {}
     expected_shape_rosters: dict[str, tuple[str, ...]] = {}
@@ -5718,8 +5718,13 @@ def _ensure_notes_master(
                 break
             index += 1
         notes_master_path = extract_dir / selected_part
+        width_emu, height_emu = _presentation_slide_size_emu(presentation_root)
         notes_master_path.write_text(
-            create_notes_master_xml(primary_language),
+            create_notes_master_xml(
+                primary_language,
+                slide_width_emu=width_emu,
+                slide_height_emu=height_emu,
+            ),
             encoding='utf-8',
         )
 
@@ -6701,6 +6706,11 @@ def _install_source_embedded_fonts(
             else len(presentation_root)
         )
     presentation_root.insert(insertion_index, font_list)
+    if bundle.presentation_attributes is not None:
+        # The generated base deck may supply flags omitted by the source.
+        for name in FONT_PRESENTATION_ATTRIBUTES:
+            presentation_root.attrib.pop(name, None)
+        presentation_root.attrib.update(bundle.presentation_attributes)
     _write_xml_tree(presentation_path, presentation_tree)
     _write_xml_tree(presentation_rels_path, rels_tree)
 

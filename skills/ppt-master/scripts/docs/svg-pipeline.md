@@ -886,7 +886,9 @@ EMF/WMF images referenced by a page are preserved as external references, never 
 
 Convert project SVGs into PPTX. EMF/WMF images referenced from `svg_output/` are embedded as native `image/x-emf` / `image/x-wmf` media at full vector fidelity.
 
-Each exported object is named after `data-pptx-shape-name`, else its SVG `id` (or `data-name`), else a positional `Group N` / `TextBox N`; forced-Morph `!!` names still win. The PowerPoint Selection and Animation panes therefore read like the source SVG.
+Each exported object is named after `data-pptx-shape-name`, else its SVG `id` (or `data-name`), else a positional `Group N` / `TextBox N`; forced-Morph `!!` names still win. The PowerPoint Selection and Animation panes therefore read like the source SVG. When an `<image>`, cropped `<svg><image>`, `<g>`, semantic carrier, or authored-preset group sets a non-empty `data-pptx-alt="..."`, `svg_to_pptx.py` writes the trimmed, XML-escaped text to `p:cNvPr/@descr` (absent or whitespace-only values emit no `@descr` and never fall back to filenames).
+
+Generated `notesMaster1.xml` computes its `sldImg` placeholder dynamically from the presentation's actual `p:sldSz` aspect ratio (centered inside the `5,486,400 × 3,429,000` EMU upper thumbnail region on the `6,858,000 × 9,144,000` EMU notes page, so 16:9, 4:3, portrait, and ultra-wide decks never distort or overlap the notes body). Postflight package validation checks both directions of OPC relationships — verifying every non-empty explicit `r:id`, `r:embed`, and `r:link` across package XML parts resolves in its owning `.rels` file — and validates slide-level `p:cNvPr/@id` uniqueness on both static and animated generated slides (accounting for mutually exclusive `mc:AlternateContent` branches; round-trip passthrough slides and patched slides that preserve source animations unchanged are exempt).
 
 The deck language — the lock's `primary_language`, else the first page's root `<svg lang="...">` (Quick's channel), else `--primary-language TAG` — tags base-template default text (new text boxes, master and layout placeholders) and docProps; a right-to-left language also makes those defaults right-to-left and right-aligned, and the theme's script font for that language (`Arab`, `Hebr`, `Thai`, `Deva`, ...) points at the locked face, which a lockless roster takes from its pages. A run of Latin letters inside a non-Latin deck is tagged `en-US`; the tag is per run, so an English phrase sharing one run with CJK text (both scripts in a single `<text>` with one style) takes the deck language — give it its own `<tspan>` with a distinct attribute when spell-check and hyphenation should treat it as English.
 
@@ -1313,7 +1315,7 @@ Analyze and review supported chart coordinates after SVG generation.
 
 Numeric parameters and data values must be finite; NaN and either Infinity sign exit non-zero with the offending parameter or data point identified.
 
-Use this after `svg_quality_checker.py` passes, and only for chart types supported by this script: `bar`, `pie` / `donut`, `radar`, `line` / `area` / `scatter`, and `grid`. Area charts do not have a separate calculator mode: use `calc line` for the upper boundary points, then close the filled region to the plot area's bottom baseline (`y_max`) in the SVG.
+Use this after `svg_quality_checker.py` passes for `bar`, `pie` / `donut`, `radar`, `line` / `area` / `scatter`, and `grid`. Use `calc line` for area boundaries.
 
 ### Calculate expected coordinates
 
@@ -1325,10 +1327,12 @@ python3 scripts/svg_position_calculator.py calc pie --data "A:35,B:25,C:20" --ce
 python3 scripts/svg_position_calculator.py calc grid --rows 2 --cols 3 --area "50,150,1230,670"
 ```
 
-For an area chart, use the line output as the top boundary:
+For a category line with values `[1, null, 3]`, use `--data "0.5:1,2.5:3" --x-range=0,3`. Compare the two coordinates separately and keep the gap in the SVG.
+
+For an area chart, compute `y_zero` at value zero on the same Y scale. It equals `y_max` only when the value axis starts at zero.
 
 ```svg
-M first_x,first_y ... L last_x,last_y L last_x,y_max L first_x,y_max Z
+M first_x,first_y ... L last_x,last_y L last_x,y_zero L first_x,y_zero Z
 ```
 
 Manually compare the calculator output with the coordinates already present in the generated SVG. If coordinates differ, update the SVG from the `calc` output, rerun `svg_quality_checker.py`, then repeat the coordinate review. The tool intentionally does not rewrite SVG files automatically.

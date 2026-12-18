@@ -264,6 +264,7 @@ def _source_chart_frame_xml(
     *,
     shape_id: int,
     rel_id: str,
+    alt_text: str = "",
 ) -> str:
     pml_ns = "http://schemas.openxmlformats.org/presentationml/2006/main"
     rel_ns = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
@@ -282,6 +283,8 @@ def _source_chart_frame_xml(
             "Native PPTX chart source frame has unsupported relationships"
         )
     c_nv_pr.set("id", str(shape_id))
+    if alt_text:
+        c_nv_pr.set("descr", alt_text)
     chart_refs[0].set(f"{{{rel_ns}}}id", rel_id)
     return ET.tostring(frame, encoding="unicode")
 
@@ -390,6 +393,9 @@ def _build_native_chart(elem: ET.Element, ctx: ConvertContext, payload: dict[str
     if source_package is None:
         chart_style = _classic_chart_style(payload, elem, ctx.inherited_styles)
         is_chartex = chart_data is not None and chart_data["kind"] == "chartex"
+        theme_font_spec = (
+            None if is_chartex or native_import_source(elem) == "pptx" else ctx.theme_font_spec
+        )
         chart_pattern = "chartEx{}.xml" if is_chartex else "chart{}.xml"
         patterns = (
             f"ppt/charts/{chart_pattern}",
@@ -471,6 +477,7 @@ def _build_native_chart(elem: ET.Element, ctx: ConvertContext, payload: dict[str
             chart_data=chart_data,
             inherited_styles=ctx.inherited_styles,
             primary_language=ctx.primary_language,
+            theme_font_spec=theme_font_spec,
             chart_bounds=(off_x, off_y, ext_cx, ext_cy),
         )
         parts[chart_rels_part] = _chart_rels_xml(f"../embeddings/{workbook_name}")
@@ -494,6 +501,7 @@ def _build_native_chart(elem: ET.Element, ctx: ConvertContext, payload: dict[str
             source_frame,
             shape_id=shape_id,
             rel_id=rel_id,
+            alt_text=elem.get("data-pptx-alt", "").strip(),
         )
         if source_package is not None
         else f'''<p:graphicFrame>
@@ -521,6 +529,7 @@ def _build_native_chart(elem: ET.Element, ctx: ConvertContext, payload: dict[str
         chart_style=chart_style,
         text_sizes=text_sizes,
         is_chartex=is_chartex,
+        theme_font_spec=theme_font_spec,
     )
     if not companions:
         return ShapeResult(xml=chart_frame_xml, bounds_emu=chart_bounds)
