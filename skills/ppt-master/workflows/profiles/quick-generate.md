@@ -55,13 +55,14 @@ description: One-pass Generate profile for agent-decided preparation, direct SVG
 6. **Resolve one complete solution in context** (never three candidates): freeze mode/style/rendering IDs, read once only those exact detail files (novel custom reads none), apply [`visual-styles/_index.md`](../../references/visual-styles/_index.md) §2's subject-derived shape-language check, and articulate positive visual-style craft (shape character, composition, density, whitespace, typography, texture — never generic filler, avoidance lists, or any restriction outside [`visual-styles/_index.md`](../../references/visual-styles/_index.md)'s capability boundary). Resolve: beats & cross-slide continuity / Morph states (`plan-core.md` §4), production outcomes, exact slide roster + core messages + varied per-page macro composition across roles, canvas + BCP-47 `lang` (written on every root `<svg>` — Quick's sole language channel; the first slide also informs theme font derivation when declared), reading mode & typography anchors (`canvas-formats.md` § Typography Scale Start + `shared-standards-core.md` §4.1), semantic color roles paired per recurring light/dark surface, per-page density (`anchor`/`dense`/`breathing`), per-page `Relationships`, optional motif, `plan-core.md` §4 whole-roster rhythm / cover impact / closing impact check, and resource needs (`plan-core.md` §§5, 5.1, 5.2 — including each image's intended visual role, any evidence it must support, its crop policy, and any pre-authoring derivatives/textures/layers from the §5.1 capability table needed before §3; validate Chart/Table refs via `visualization_recall.py validate` and decide per-object `Native-ready` against `native-data-interface.md` §2). Segment any final/literal narration script into `notes/total.md` (`# Slide <N>`, `---`) verbatim before P01.
 7. **Prepare needed project-local resources before §3**:
    - **Supplied/extracted images**: copy to `images/` and preserve licence terms in `image_sources.json` (`image-base.md` §4).
-   - **Icons**: search concepts via `icon_sync.py search <term> --library <lib>`, then sync one primary stylistic library (+ optional `simple-icons` brands) via `icon_sync.py` (`templates/icons/README.md`).
+   - **Icons**: search concepts via `icon_sync.py search <term> --library <lib>`, then sync one primary stylistic library (+ optional `simple-icons` brands) via `icon_sync.py` (`templates/icons/README.md`), and prepare any needed reusable drawings under `icons/custom/` before §3 (not via `icon_sync.py`).
    - **AI images & slices**: `image-base.md` + `image-generator.md` (chosen rendering bases only), `image_prompts.json` + sidecar; run `slice_images.py --trim --alpha --strict-alpha` (`--bg KEY_HEX` for chroma-key) and verify every `slice_names` PNG exists.
    - **Quick exhausted-automation no-AI replan** (`image-generator.md` §7): if automated AI generation or dependent slicing is exhausted, do not pause or enter manual fallback — remove affected AI jobs/manifest entries, replace with native SVG/text or non-AI assets, and disclose in the final report.
    - **Web images**: `image-base.md` + `image-searcher.md` (`Needs-Selection` / `Needs-Manual` block; vision fetches one adopted-page package only after search exhausts).
-   - **Prepared derivatives** — Finish all planned derivatives, including those of user images, before SVG authoring. Follow [`image-base.md`](../../references/image-base.md) §§1–2 after the source is usable.
+   - **Scripted visual assets (`script`)**: follow [`plan-core.md`](../../references/plan-core.md) §5.1 and [`image-base.md`](../../references/image-base.md) §1 (`geo_map.py` basemaps + `--coords-out` JSON under `analysis/`, or saved `project/scripts/` visual-plate generators) before §3.
+   - **Prepared derivatives** — Finish all planned derivatives, including those of user images (such as focal crops via `image_treat.py --crop-aspect --focal`), before SVG authoring. Follow [`image-base.md`](../../references/image-base.md) §§1–2 after the source is usable.
    - **Formulas & hyperlinks**: keep exact LaTeX / URI / `#slide-N` in context (no manifest).
-   - Run `python3 ${SKILL_DIR}/scripts/analyze_images.py <project_path>/images` after `images/` changes; verify every file-backed resource is terminal (`Existing`, `Generated`, or `Sourced` per [`svg-image-embedding.md`](../../references/svg-image-embedding.md)).
+   - Run `python3 ${SKILL_DIR}/scripts/analyze_images.py <project_path>/images` after `images/` changes; verify every file-backed resource is terminal (`Existing`, `Generated`, `Sourced`, or `Rendered` per [`svg-image-embedding.md`](../../references/svg-image-embedding.md)).
 
 ---
 
@@ -81,14 +82,14 @@ Load the full 20-file Executor reference bundle ([`executor-base.md`](../../refe
   ```
   (Add `--sample "<line>"` for non-CJK/Latin scripts.) Estimate all later pages from this table; never measure per page or trim wording to satisfy an estimate.
 - **Authoring stack** — Apply the loaded Executor bundle across images, shapes, effects, charts, tables, topology, formulas, and hyperlinks. Image to PPTX follows its own [reconstruction stack](./image-to-pptx.md) §§4–7.
-- **Cadence**: hand-author in order without stopping. On rosters of **7+ pages**, materialize any inline `data-pptx-preset` shorthands (`preset_shape_svg.py expand <project_path>`), then run the §4 checker command with `--stage early` after P05 before P06, emit `gate-signal: method=<rule or none> | page-local=<count> | not-exercised=<list>`, resolve method-level issues before P06, and fix page-local bugs in one consolidated pass (`≤6` pages skip early gate). Every checker call must follow a gate point or one consolidated repair pass.
+- **Cadence**: hand-author in order without stopping. On rosters of **7+ pages**, expand pending presets and data visuals per `executor-base.md` §3, then run the §4 checker command with `--stage early` after P05 before P06, emit `gate-signal: method=<rule or none> | page-local=<count> | not-exercised=<list>`, resolve method-level issues before P06, and fix page-local bugs in one consolidated pass (`≤6` pages skip early gate). Every checker call must follow a gate point or one consolidated repair pass.
 
 ---
 
 ## 4. Export
 
-1. **Charts (conditional)**: if data-driven charts exist, run the Quick branch of [`verify-charts`](../stages/verify-charts.md) first.
-2. **Lockless final check (Mandatory)** — Run `python3 ${SKILL_DIR}/scripts/preset_shape_svg.py expand <project_path>` first if any page uses inline `data-pptx-preset` shorthands, then:
+1. **Expansion and charts** — Expand pending presets and data visuals per `executor-base.md` §3. If data-driven charts exist, run the Quick branch of [`verify-charts`](../stages/verify-charts.md).
+2. **Lockless final check (Mandatory)** — Expand any new inline declarations from repairs, then run
    ```bash
    python3 ${SKILL_DIR}/scripts/svg_quality_checker.py <project_path> --quick-generate --canonical-authoring --stage final --json
    ```
