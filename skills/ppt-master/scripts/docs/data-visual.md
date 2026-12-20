@@ -11,15 +11,17 @@ and uses that tool's input format.
 ## Commands
 
 With `SKILL_DIR` pointing to the installed `skills/ppt-master` directory,
-inspect all schemas, a family (`chart` or `table`), or one exact type.
+inspect all schemas, a family (`chart` or `table`), or one or more exact types
+(two or more types return `{"items": {...}}` in one call; single-type output is
+unchanged).
 
 ```bash
 python3 "${SKILL_DIR}/scripts/data_visual_svg.py" describe
 python3 "${SKILL_DIR}/scripts/data_visual_svg.py" describe table
-python3 "${SKILL_DIR}/scripts/data_visual_svg.py" describe dual_axis_line_chart
+python3 "${SKILL_DIR}/scripts/data_visual_svg.py" describe dual_axis_line_chart donut_chart
 ```
 
-Save the following example as `sales.json`.
+Save the following example as `sales.json` (`frame` accepts either `{"x","y","width","height"}` or `[x, y, width, height]`).
 
 ```json
 {
@@ -47,6 +49,27 @@ python3 "${SKILL_DIR}/scripts/data_visual_svg.py" render --input sales.json
 `--input -` reads UTF-8 JSON from stdin. Both forms run the same layout and
 validation. `--check-only` prints a JSON receipt with `ok`, `key` and `native`.
 Normal rendering prints the complete `<g>` for insertion at slide coordinates.
+
+### Batch fragments
+
+```bash
+python3 "${SKILL_DIR}/scripts/data_visual_svg.py" batch --input visuals.json --check-only
+python3 "${SKILL_DIR}/scripts/data_visual_svg.py" batch --input - --output-dir fragments < visuals.json
+```
+
+Pass mixed chart and table `render` inputs as an array or `{"objects":[...]}`.
+Use unique keys (case-insensitive). [Diagram batches](./diagram-fragment.md#cli)
+share the envelope and flags.
+
+JSON reports `ok` and `failed` counts plus ordered `results` with `key`,
+`status` (`ok` or `error`), `bounds` (`[x,y,width,height]`) and `output_path`.
+Data visuals add `kind` (`chart` or `table`), `type` and `native_ready`.
+Failures add `error`, `fix_hint` and nullable `min_required`. Exit 0 means
+all succeeded, 1 means some failed, 2 means invalid batch input.
+
+`--output-dir` writes each successful `<key>.svg` independently. Keep fragments
+outside the page roster. With `--check-only` or no directory, nothing is
+written and `output_path` is null.
 
 ## Inline expansion
 
@@ -88,7 +111,10 @@ group with a revised declaration or render again.
 
 ## Input fields
 
-Use the closed JSON schema from `describe` for the selected type. Rendering
+Use `describe grouped_bar_chart stacked_bar_chart --compact` to compare one or
+more concrete types. The JSON lists shared fields once and gives each type's
+remaining fields and a runnable example. Use the closed JSON schema from
+`describe` for the selected type. Rendering
 also checks array lengths, span topology, numeric ranges and measured fit.
 Keep integer inputs within ±2^53 for workbook precision. Rescale measurements
 if fixed-point labels would require more than 30 decimal places.
@@ -105,12 +131,12 @@ if fixed-point labels would require more than 30 decimal places.
 
 Supply string `categories` and one or more named `series` with one finite
 number in `values` per category. Axis charts accept `value_title` and `unit`.
-Units are literal suffixes, so a value of 18 with unit `%` reads 18%.
+Units are literal suffixes without leading or trailing spaces, so a value of 18 with unit `%` reads 18%.
 
 | Type | Data and options |
 |---|---|
 | `column_chart`, `horizontal_bar_chart` | One signed series, zero baseline. `labels` defaults to `all` and also accepts `none`. |
-| `grouped_bar_chart`, `stacked_bar_chart` | At least two series. `orientation` is `vertical` (default) or `horizontal`. Set `labels` to `all` for grouped values or `show_totals` to `true` for stack totals. |
+| `grouped_bar_chart`, `stacked_bar_chart` | At least two series. `orientation` is `vertical` (default) or `horizontal`. Set `labels` to `all` for grouped values or `show_totals` to `true` for stack totals. On stacks, `segment_labels: true` adds centered, contrasting values in either orientation. SVG and native labels share precision, units and fit-based omissions. Both stack options default to false. |
 | `line_chart` | `null` breaks the line. Keep a number in every series. `labels` accepts `end` (default), `all` or `none`. |
 | `area_chart`, `stacked_area_chart` | At least two categories. Stacking requires multiple series. The fill and top stroke share one workbook column per input series. |
 | `dual_axis_line_chart` | Exactly two series. `primary_type` is `column` (default) or `line`. The second is a line with its own right-hand scale, `secondary_title` and `secondary_unit`. |
@@ -151,6 +177,29 @@ display precision. The layout wraps text and aligns numbers to the right.
 
 ## Verification and errors
 
+### Independent geometry check
+
+```bash
+python3 "${SKILL_DIR}/scripts/data_visual_svg.py" verify "${PROJECT}" --json
+python3 "${SKILL_DIR}/scripts/data_visual_svg.py" verify "${PROJECT}/svg_output/03_sales.svg" --tolerance 0.5
+```
+
+`verify` scans native charts in `svg_output/`, an SVG directory or one SVG
+without editing files. It projects embedded series using the scoped plot
+comment or JSON `plot_area`, axis ranges and native slots. Missing SVG-first
+spacing and tick crossing follow [native export](./native-data.md) §2.
+It compares bar edges, line vertices and markers, area boundaries, scatter
+centers and pie/doughnut arcs in SVG paint order after transforms.
+Tolerance is finite and nonnegative, default 0.5 px per coordinate.
+
+`--json` reports `checked`, `failed`, `tolerance_px` and per-page/key `results`
+with the worst `drift_px` and zero-based `point` per failing series.
+Exit 1 flags drift, missing marks, unsupported geometry or unavailable scales.
+Invalid selections or tolerances exit 2. See [verify-charts](../../workflows/stages/verify-charts.md)
+for source checks, shape-only charts and receipts.
+
+### Native projection and layout errors
+
 Charts include a keyed `chart-plot-area` comment. Native-ready groups carry
 a single inline JSON projection and `data-pptx-fallback-sha256`. The tool
 checks the replacement marker and projection in process. The default exporter
@@ -159,7 +208,7 @@ keeps editable DrawingML shapes. [Native export](./native-data.md) with
 tables from `ppt-master.semantic-table.v2`. Office can reflow native labels.
 Keep page-level chart verification and the final quality check.
 
-Invalid input, projection errors and impossible layouts exit 2 with JSON on
+For `render` and `expand`, invalid input, projection errors and impossible layouts exit 2 with JSON on
 stderr. When present, `min_required` suggests a `width` and `height` to retry.
 Move or split a table that cannot fit the remaining page. Invalid declarations
 and overflow leave the selected SVGs unchanged. If publication fails, the

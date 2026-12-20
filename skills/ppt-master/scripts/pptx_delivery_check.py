@@ -3,16 +3,18 @@
 PPT Master - PPTX Delivery Check
 
 Inspect a finished PPTX without modifying it and report package integrity,
-delivery portability, media footprint, hidden slides, and motion presence.
+delivery portability, media footprint, hidden slides, motion and native charts.
+Optionally compare rendered PDF text and ODP motion. See scripts/docs/svg-pipeline.md.
 
 Usage:
-    python3 scripts/pptx_delivery_check.py <presentation.pptx>
+    python3 scripts/pptx_delivery_check.py <presentation.pptx> [--json] [--pdf render.pdf] [--odp render.odp]
 
 Examples:
     python3 scripts/pptx_delivery_check.py projects/demo/exports/demo.pptx
 
 Dependencies:
     Same repository dependencies as beautify_identity.py and svg_to_pptx.py.
+    PyMuPDF is optional for --pdf.
 """
 
 from __future__ import annotations
@@ -25,6 +27,7 @@ import sys
 import tempfile
 import unicodedata
 import zipfile
+import zlib
 from collections import Counter, defaultdict
 from pathlib import Path, PurePosixPath
 from xml.etree import ElementTree as ET
@@ -38,14 +41,19 @@ from console_encoding import configure_utf8_stdio  # noqa: E402
 configure_utf8_stdio()
 
 from beautify_identity import extract_identity  # noqa: E402
+from pptx_delivery import compact_report, issue as _issue  # noqa: E402
+from pptx_delivery.odp import check_odp  # noqa: E402
+from pptx_delivery.parts import relationship_inventory, xml_and_font_inventory  # noqa: E402
+from pptx_delivery.pdf import check_pdf  # noqa: E402
+from pptx_ooxml.ooxml import NS, XLSX_CONTENT_TYPE  # noqa: E402
 from pptx_ooxml.package import unused_slide_relationship_problems  # noqa: E402
 from pptx_ooxml.slideshow import custom_show_problems  # noqa: E402
 from pptx_opc_validation import (  # noqa: E402
     canonical_opc_part_path,
-    resolve_internal_opc_target,
     verify_internal_relationships,
 )
 from pptx_animations import (  # noqa: E402
+    _select_supported_timing_branch,
     object_animation_fingerprint,
     read_slide_animation_sequence,
     validate_pptx_animation_package,
@@ -62,9 +70,7 @@ from svg_to_pptx.drawingml.utils import PPT_SAFE_FONTS  # noqa: E402
 
 
 REPORT_SCHEMA = "ppt-master.pptx-delivery-check.v1"
-PACKAGE_REL_NS = "http://schemas.openxmlformats.org/package/2006/relationships"
 CONTENT_TYPES_NS = "http://schemas.openxmlformats.org/package/2006/content-types"
-DRAWINGML_NS = "http://schemas.openxmlformats.org/drawingml/2006/main"
 PRESENTATION_NS = (
     "http://schemas.openxmlformats.org/presentationml/2006/main"
 )
@@ -75,7 +81,6 @@ _PRESENTATION_PART_TYPES = {
         ("masters", "slideMaster"), ("layouts", "slideLayout"),
     )
 }
-_MEDIA_REL_KINDS = frozenset({"audio", "image", "media", "video"})
 _PPT_SAFE_FONT_ALIASES = {
     "等线": "DengXian",
     "等线 light": "DengXian Light",
@@ -87,12 +92,6 @@ _PPT_SAFE_FONT_ALIASES = {
 _PPT_DELIVERY_SAFE_FONTS = PPT_SAFE_FONTS | frozenset(
     {"dengxian light", "pmingliu"}
 )
-
-
-def _issue(code: str, message: str, **details: object) -> dict[str, object]:
-    issue: dict[str, object] = {"code": code, "message": message}
-    issue.update(details)
-    return issue
 
 
 def _empty_report(path: Path) -> dict[str, object]:
@@ -150,6 +149,10 @@ def _empty_report(path: Path) -> dict[str, object]:
                 "timing_slides": [],
                 "object_animation_slides": [],
                 "audio_timing_slides": [],
+                "total_clicks": 0,
+                "total_targets": 0,
+                "effect_count": 0,
+                "per_slide": [],
             },
         },
         "errors": [],
@@ -288,121 +291,6 @@ def _declared_content_type_for_part(
     return defaults.get(extension)
 
 
-def _xml_and_font_inventory(
-    archive: zipfile.ZipFile,
-    part_names: set[str],
-    errors: list[dict[str, object]],
-) -> dict[str, list[dict[str, object]]]:
-    font_counts: dict[str, Counter[str]] = {
-        "latin": Counter(),
-        "ea": Counter(),
-        "cs": Counter(),
-    }
-    for part_name in sorted(
-        name
-        for name in part_names
-        if name.endswith(".xml") and name != "[Content_Types].xml"
-    ):
-        try:
-            root = ET.fromstring(archive.read(part_name))
-        except (KeyError, ET.ParseError) as exc:
-            errors.append(
-                _issue(
-                    "invalid_xml_part",
-                    f"Cannot parse XML part {part_name}: {exc}.",
-                    part=part_name,
-                )
-            )
-            continue
-        for role in font_counts:
-            for element in root.iter(
-                f"{{{DRAWINGML_NS}}}{role}"
-            ):
-                face = (element.attrib.get("typeface") or "").strip()
-                if face:
-                    font_counts[role][face] += 1
-    return {
-        role: [
-            {"value": face, "count": count}
-            for face, count in sorted(
-                counts.items(),
-                key=lambda item: (-item[1], item[0].casefold()),
-            )
-        ]
-        for role, counts in font_counts.items()
-    }
-
-
-def _relationship_kind(relationship_type: str) -> str | None:
-    kind = relationship_type.rstrip("/").rsplit("/", 1)[-1].lower()
-    return kind if kind in _MEDIA_REL_KINDS else None
-
-
-def _relationship_inventory(
-    archive: zipfile.ZipFile,
-    part_names: set[str],
-    errors: list[dict[str, object]],
-) -> tuple[
-    Counter[str],
-    dict[str, set[str]],
-    list[dict[str, object]],
-]:
-    reference_counts: Counter[str] = Counter()
-    relationship_types: dict[str, set[str]] = defaultdict(set)
-    external_counts: Counter[tuple[str, str, str]] = Counter()
-
-    for rels_name in sorted(
-        name for name in part_names if name.endswith(".rels")
-    ):
-        try:
-            root = ET.fromstring(archive.read(rels_name))
-        except (KeyError, ET.ParseError) as exc:
-            errors.append(
-                _issue(
-                    "invalid_relationship_part",
-                    f"Cannot parse relationship part {rels_name}: {exc}.",
-                    part=rels_name,
-                )
-            )
-            continue
-        for relationship in root.findall(
-            f"{{{PACKAGE_REL_NS}}}Relationship"
-        ):
-            relationship_type = (
-                relationship.attrib.get("Type") or ""
-            ).strip()
-            target = (relationship.attrib.get("Target") or "").strip()
-            target_mode = (
-                relationship.attrib.get("TargetMode") or ""
-            ).strip().lower()
-            kind = _relationship_kind(relationship_type)
-            if target_mode == "external":
-                if kind and target:
-                    external_counts[(kind, target, relationship_type)] += 1
-                continue
-            resolved = resolve_internal_opc_target(rels_name, target)
-            if resolved is None:
-                continue
-            reference_counts[resolved] += 1
-            if relationship_type:
-                relationship_types[resolved].add(relationship_type)
-
-    external = [
-        {
-            "target": target,
-            "kind": kind,
-            "relationship_type": relationship_type,
-            "bytes": None,
-            "compressed_bytes": None,
-            "reference_count": count,
-        }
-        for (kind, target, relationship_type), count in sorted(
-            external_counts.items()
-        )
-    ]
-    return reference_counts, relationship_types, external
-
-
 def _embedded_part_record(
     info: zipfile.ZipInfo,
     *,
@@ -507,9 +395,47 @@ def _unsafe_font_faces(faces: list[str]) -> list[str]:
     return unsafe
 
 
+def _animation_metrics(root: ET.Element, index: int) -> dict[str, int]:
+    """Count slide-local targets and clicks in just one active timing branch."""
+    if root.find("p:timing", NS) is None and root.find(".//p:timing", NS) is not None:
+        root = _select_supported_timing_branch(root)
+    targets = {node.attrib["spid"] for node in root.iterfind("p:timing//p:spTgt[@spid]", NS)}
+    clicks = len(root.findall('p:timing//p:cTn[@nodeType="clickEffect"]', NS))
+    # Count compound presets once, plus any standalone behaviors.
+    presets = root.findall("p:timing//p:cTn[@presetClass]", NS)
+    standalone = set(root.iterfind("p:timing//p:cBhvr", NS))
+    for preset in presets:
+        standalone.difference_update(preset.iterfind(".//p:cBhvr", NS))
+    effects = len(presets) + len(standalone)
+    return {"slide": index, "clicks": clicks, "targets": len(targets), "effects": effects}
+
+
+def _animation_advisories(motion: dict, slide_count: int, advisories: list[dict[str, object]]) -> None:
+    animations = motion["object_animations"]
+    metrics = animations["per_slide"]
+    total_clicks = animations["total_clicks"]
+    overloaded = [row["slide"] for row in metrics if row["clicks"] > 8]
+    if overloaded or total_clicks > 2.5 * slide_count:
+        advisories.append(_issue(
+            "animation_click_overload",
+            f"{total_clicks} click effects across {slide_count} slides. "
+            "Review slides with more than 8 clicks or decks averaging over 2.5 clicks per slide.",
+            slides=overloaded or [row["slide"] for row in metrics if row["clicks"]],
+            total_clicks=total_clicks,
+        ))
+    fragmented = [row["slide"] for row in metrics if row["targets"] > 30]
+    if fragmented:
+        advisories.append(_issue(
+            "animation_target_fragmentation",
+            "More than 30 distinct animation targets on a slide. Check whether related shapes can animate together.",
+            slides=fragmented, total_targets=animations["total_targets"],
+        ))
+
+
 def _motion_and_hidden_summary(
     path: Path,
     errors: list[dict[str, object]],
+    pdf_slides: list[ET.Element] | None = None,
 ) -> tuple[int, list[dict[str, object]], dict[str, object]]:
     hidden: list[dict[str, object]] = []
     transition_carriers: list[int] = []
@@ -519,6 +445,7 @@ def _motion_and_hidden_summary(
     timing_slides: list[int] = []
     object_animation_slides: list[int] = []
     audio_timing_slides: list[int] = []
+    metrics: list[dict[str, int]] = []
     slide_count = 0
 
     try:
@@ -558,6 +485,8 @@ def _motion_and_hidden_summary(
             slide_count = roster_count
             for slide in package.iter_slides():
                 inspected_count += 1
+                if pdf_slides is not None:
+                    pdf_slides.append(slide.part.xml)
                 try:
                     visible = parse_ooxml_boolean(
                         slide.part.xml.attrib.get("show"),
@@ -642,7 +571,8 @@ def _motion_and_hidden_summary(
                     )
                     has_object_animation = False
 
-                root = ET.fromstring(slide_xml)
+                root = slide.part.xml
+                metrics.append(_animation_metrics(root, slide.index))
                 has_timing = any(
                     node.tag == f"{{{PRESENTATION_NS}}}timing"
                     for node in root
@@ -707,6 +637,10 @@ def _motion_and_hidden_summary(
             "timing_slides": timing_slides,
             "object_animation_slides": object_animation_slides,
             "audio_timing_slides": audio_timing_slides,
+            "total_clicks": sum(row["clicks"] for row in metrics),
+            "total_targets": sum(row["targets"] for row in metrics),
+            "effect_count": sum(row["effects"] for row in metrics),
+            "per_slide": metrics,
         },
     }
 
@@ -725,7 +659,9 @@ def _deduplicate_issues(
     return output
 
 
-def audit_pptx_delivery(path: str | Path) -> dict[str, object]:
+def audit_pptx_delivery(
+    path: str | Path, *, pdf: str | Path | None = None, odp: str | Path | None = None,
+) -> dict[str, object]:
     """Return a JSON-safe, read-only delivery audit for one PPTX file."""
     pptx_path = Path(path).expanduser().resolve()
     report = _empty_report(pptx_path)
@@ -773,6 +709,10 @@ def audit_pptx_delivery(path: str | Path) -> dict[str, object]:
                 raise AssertionError("delivery report package container is invalid")
             try:
                 corrupt_member = archive.testzip()
+            except (EOFError, zlib.error) as exc:
+                package["zip_integrity"] = "failed"
+                errors.append(_issue("zip_integrity_failed", f"Cannot decompress PPTX ZIP member: {exc}."))
+                return report
             except (NotImplementedError, RuntimeError) as exc:
                 package["zip_integrity"] = "failed"
                 errors.append(
@@ -837,10 +777,11 @@ def audit_pptx_delivery(path: str | Path) -> dict[str, object]:
                 )
 
             defaults, overrides = _content_type_maps(archive, errors)
-            declared_types = Counter(
-                _declared_content_type_for_part(name, defaults, overrides)
+            content_types = {
+                name: _declared_content_type_for_part(name, defaults, overrides)
                 for name in part_names
-            )
+            }
+            declared_types = Counter(content_types.values())
             package["parts"].update({
                 key: declared_types[content_type]
                 for key, content_type in _PRESENTATION_PART_TYPES.items()
@@ -856,14 +797,8 @@ def audit_pptx_delivery(path: str | Path) -> dict[str, object]:
             if content_type_registry_valid:
                 missing_content_types = sorted(
                     name
-                    for name in part_names
-                    if name != "[Content_Types].xml"
-                    and _declared_content_type_for_part(
-                        name,
-                        defaults,
-                        overrides,
-                    )
-                    is None
+                    for name, content_type in content_types.items()
+                    if name != "[Content_Types].xml" and content_type is None
                 )
                 if missing_content_types:
                     errors.append(
@@ -876,13 +811,17 @@ def audit_pptx_delivery(path: str | Path) -> dict[str, object]:
                             parts=missing_content_types,
                         )
                     )
-            declared_fonts = _xml_and_font_inventory(
-                archive,
-                part_names,
-                errors,
+            workbook_parts = {
+                key: name for name, content_type in content_types.items()
+                if name.lower().endswith(".xlsx")
+                and content_type == XLSX_CONTENT_TYPE
+                and (key := canonical_opc_part_path(name)) is not None
+            }
+            reference_counts, relationship_types, external_media, workbooks = relationship_inventory(
+                archive, part_names, errors, workbook_parts,
             )
-            reference_counts, relationship_types, external_media = (
-                _relationship_inventory(archive, part_names, errors)
+            declared_fonts = xml_and_font_inventory(
+                archive, content_types, errors, advisories, workbooks,
             )
             orphan_notes = sorted(
                 name for name in part_names
@@ -1031,6 +970,10 @@ def audit_pptx_delivery(path: str | Path) -> dict[str, object]:
                         problem,
                     )
                 )
+    except (LookupError, ValueError) as exc:
+        # ElementTree can reject the XML declaration before raising ParseError.
+        errors.append(_issue("invalid_xml_encoding", f"Cannot decode package XML: {exc}."))
+        return report
     except zipfile.BadZipFile as exc:
         errors.append(
             _issue(
@@ -1096,10 +1039,16 @@ def audit_pptx_delivery(path: str | Path) -> dict[str, object]:
                 )
             )
 
-    slide_count, hidden_slides, motion = _motion_and_hidden_summary(
-        pptx_path,
-        errors,
-    )
+    pdf_slides = [] if pdf is not None else None
+    slide_count, hidden_slides, motion = _motion_and_hidden_summary(pptx_path, errors, pdf_slides)
+    _animation_advisories(motion, slide_count, advisories)
+    if odp is not None:
+        report["odp"] = check_odp(Path(odp).expanduser(), slide_count, motion, errors, advisories)
+    if pdf is not None and pdf_slides is not None:
+        if len(pdf_slides) == slide_count:
+            check_pdf(Path(pdf).expanduser(), pdf_slides, errors, advisories)
+        else:
+            errors.append(_issue("pdf_slide_inventory_failed", "Cannot align PDF pages with unresolved slides."))
     slides = report["slides"]
     if not isinstance(slides, dict):
         raise AssertionError("delivery report slides container is invalid")
@@ -1157,13 +1106,20 @@ def build_parser() -> argparse.ArgumentParser:
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
     parser.add_argument("pptx", help="Finished .pptx file to inspect")
+    parser.add_argument("--json", action="store_true", help="Print a compact JSON summary with issue counts")
+    parser.add_argument("--pdf", type=Path, help="Check a rendered PDF against the slide roster and text")
+    parser.add_argument("--odp", type=Path, help="Check an Impress ODP round trip for lost transitions and animations")
     return parser
 
 
 def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
-    report = audit_pptx_delivery(args.pptx)
-    print(json.dumps(report, ensure_ascii=False, indent=2))
+    report = audit_pptx_delivery(args.pptx, pdf=args.pdf, odp=args.odp)
+    if args.json:
+        summary = compact_report(report, pdf_requested=args.pdf is not None, odp_requested=args.odp is not None)
+        print(json.dumps(summary, ensure_ascii=False, separators=(",", ":")))
+    else:
+        print(json.dumps(report, ensure_ascii=False, indent=2))
     return 1 if report["status"] == "failed" else 0
 
 

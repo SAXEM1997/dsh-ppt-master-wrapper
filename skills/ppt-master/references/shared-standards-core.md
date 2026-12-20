@@ -17,7 +17,7 @@ Mandatory PowerPoint-physics and SVG contract for every SVG-authoring route. Mac
 - **Typography & symbols** (`—`, `–`, `©`, `®`, `→`, `·`, NBSP, CJK punctuation, emoji): write **raw Unicode characters** directly — never HTML named entities (`&mdash;`, `&nbsp;`, `&rarr;`, etc.).
 - **XML reserved characters** (`&`, `<`, `>`, `"`, `'`): escape with XML entities only (`&amp;`, `&lt;`, `&gt;`, `&quot;`, `&apos;`).
 - **Globally forbidden**: `mask`, `<style>`, `class`, external CSS, `<foreignObject>`, `textPath`, `@font-face`, `<animate*>` / `<set>`, `<script>` / event attributes, `<iframe>`.
-- **Inline `style` allowlist**: paint/line (`fill`, `stroke`, `stroke-width`, `stroke-dasharray`, `stroke-linecap`, `stroke-linejoin`, `stroke-miterlimit`, `fill-opacity`, `stroke-opacity`, `vector-effect`), text (`font-family`, `font-size`, `font-weight`, `font-style`, `text-anchor`, `letter-spacing`, `text-decoration`), alpha/defs (`opacity`, `stop-color`, `stop-opacity`, `flood-color`, `flood-opacity`), supported geometry lengths (§2.1), and preview-only `shape-rendering`. Write `filter`, `clip-path`, `marker-start`/`marker-end`, and `<tspan baseline-shift="super|sub">` as direct XML attributes, never inline `style`.
+- **XML attributes first**: write visual properties as direct XML attributes; `filter`, `clip-path`, `marker-start`/`marker-end`, and `<tspan baseline-shift="super|sub">` must always be direct XML attributes (inline `style` allowlist: [`svg-contract.md`](../scripts/docs/svg-contract.md)).
 - **Ordinary paint & text**: solid paint uses uppercase `#RRGGBB`; `fill`/`stroke` may use `none` or local `url(#id)`. Text uses non-empty `font-family`, unitless positive `font-size`, `font-weight` (`normal` / `bold` / integer hundred), `font-style` (`normal` / `italic`), and `text-anchor` (`start` / `middle` / `end` on `<svg>`, `<g>`, or `<text>`, never `<tspan>`). Put shared typography on root `<svg>` (never root paint/effects) and shared group styles on the nearest `<g>`.
 
 ### 1.1 Line-end Markers (Conditional)
@@ -34,11 +34,11 @@ Reference local `<symbol>` (finite positive `viewBox`, instance `width`/`height`
 
 ### 1.4 Imported Native PowerPoint Shapes (Conditional)
 
-`pptx_to_svg.py` emits rendering-neutral metadata (`data-pptx-object`, `data-pptx-prst`, `data-pptx-frame`, `data-pptx-av-*`, etc.) for lossless import, mirror, and roundtrip routes only; never author these import/canonical attributes by hand (for inline `data-pptx-preset` shorthands prior to `expand`, see [`native-shape-authoring.md`](./native-shape-authoring.md) §1). Details: [`svg-contract.md`](../scripts/docs/svg-contract.md) §1.4.
+`pptx_to_svg.py` emits rendering-neutral metadata (`data-pptx-object`, `data-pptx-prst`, `data-pptx-frame`, `data-pptx-av-*`, etc.) for lossless import, mirror and roundtrip routes. Never hand-write import evidence ([`svg-contract.md`](../scripts/docs/svg-contract.md) §1.4). For new presets see §1.5.
 
 ### 1.5 Authored Native PowerPoint Presets (Conditional)
 
-Generate compact atomic `<g data-pptx-authoring="preset">` fragments only via `preset_shape_svg.py` or `diagram_fragment_svg.py`, which share the preset renderer ([`native-shape-authoring.md`](./native-shape-authoring.md) §1). Never hand-write or hand-edit canonical metadata or registry paths — re-expand or rerun the helper on any change. Keep text outside the atomic fragment.
+Generate compact `<g data-pptx-authoring="preset">` atoms only through `preset_shape_svg.py`, `diagram_fragment_svg.py` or `Draft.preset()` in `svg_draft.py` ([`native-shape-authoring.md`](./native-shape-authoring.md) §1). Never hand-write or edit canonical metadata or registry paths, remove duplicate vertices, or add arbitrary attributes. Regenerate the atom for changes. Keep text outside it. For the component metadata allowlist see [`svg-contract.md`](../scripts/docs/svg-contract.md) §1.5.
 
 **Preset paint** — Use `none`, six-digit solid HEX, or local `url(#id)` paint references (gradients/patterns for fill, solid/gradient for stroke), optional opacity, `stroke-width`, strict project `stroke-dasharray`, cap, join, and one shape-only `--filter-id`. See [`svg-contract.md`](../scripts/docs/svg-contract.md) §1.5.
 
@@ -48,7 +48,7 @@ Generate compact atomic `<g data-pptx-authoring="preset">` fragments only via `p
 
 ### 2.1 Literal Geometry Lengths
 
-Use XML attributes as the standard form. Write coordinates, dimensions, radii, offsets, and `stroke-width` as finite unitless decimals in `viewBox` units. Keep sizes and radii non-negative. Inline `style` geometry on `<rect>`, `<circle>`, `<ellipse>`, `<image>`, `<svg>`, and `<use>` requires `px` for non-zero lengths. Keep `<line>` endpoints (`x1`, `y1`, `x2`, `y2`) in XML attributes. See [`svg-contract.md`](../scripts/docs/svg-contract.md) §2.1.
+Write coordinates, dimensions, radii, offsets, and `stroke-width` as finite unitless decimals in `viewBox` units via direct XML attributes (`≥ 0` for sizes/radii). Inline `style` geometry details: [`svg-contract.md`](../scripts/docs/svg-contract.md) §2.1.
 
 ### 2.2 Group Opacity Compatibility
 
@@ -82,7 +82,8 @@ Every `svg_output/<slide>.svg` contains every visible element intended for that 
 
 ### 4.3 Element Grouping (Mandatory)
 
-- Wrap each logical Slide-local body unit in one descriptive, page-unique top-level `<g id>` with positive root-coordinate `data-pptx-bounds="x y width height"` (including the page title as its own `<g id>`). Standalone compact helper-authored presets stay top-level with `data-pptx-frame` and no bounds. Direct root static framing primitives (background image, full-canvas scrim, free-floating decoration) with a unique `id` and `data-pptx-role` need not wrap in `<g>` — however, **once wrapped in a root `<g>`, every root `<g>` (including `header`, `footer`, `decoration`, `page-number`) MUST declare `data-pptx-bounds`**. Nested edit groups need no bounds and create no animation step.
+- **First pass** — Give each Slide-local playback unit a descriptive, page-unique top-level `<g id>`. Separate the title and independently narrated steps, even when they overlap. Keep each unit’s labels, marks and supporting connectors together. Nested edit groups need no bounds and create no playback step.
+- **Bounds** — Every root group, including static framing, requires positive root-coordinate `data-pptx-bounds="x y width height"`. Standalone compact helper presets instead use `data-pptx-frame` without bounds. Static root primitives (background, scrim, decoration) with unique `id` and `data-pptx-role` need no wrapper.
 - **Graphic overlap and text safety** — Root group bounds may overlap freely. Avoid cross-module text collisions and severe same-module collisions. Structural roles, structured slots, unchanged mirror geometry, and staged Morph endpoints have collision exemptions only. Visible text must fit both its module and the root `viewBox`. Only wholly off-canvas Morph endpoints may set `data-pptx-morph-staging="true"`. Their own module bounds still apply. See [`svg-contract.md`](../scripts/docs/svg-contract.md) §4 for tolerances.
 - **Forbidden**: one giant `<g>` wrapping the whole slide, ungrouped raw Slide-local atoms, one root `<g>` per individual text line/icon, or anonymous root `<g>` elements.
 

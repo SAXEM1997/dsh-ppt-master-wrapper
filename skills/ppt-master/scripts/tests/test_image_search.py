@@ -1,15 +1,16 @@
 #!/usr/bin/env python3
-"""Regression tests for image-search candidate promotion."""
+"""Regression tests for image search, promotion and direct URL ingestion."""
 
 from __future__ import annotations
 
 import io
 import json
 import secrets
+import socket
 import sys
 import tempfile
 import unittest
-from contextlib import redirect_stderr
+from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 from unittest.mock import patch
 
@@ -57,6 +58,159 @@ class PixabayErrorTests(unittest.TestCase):
                         self.assertIn(diagnostic, message)
                         self.assertIn("key=REDACTED", message)
                         self.assertNotIn(api_key, message)
+
+
+class DirectUrlTests(unittest.TestCase):
+    IMAGE_URL = "https://images.example/257.jpg"
+    SOURCE_PAGE = "https://museum.example/caves/257#painting"
+
+    def setUp(self) -> None:
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.directory = Path(tmp.name)
+        self.output = self.directory / "mural.jpg"
+        self.sources = self.directory / "image_sources.json"
+        self.errors = io.StringIO()
+        addresses = [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("8.8.8.8", 0))]
+        dns = patch.object(socket, "getaddrinfo", return_value=addresses)
+        self.resolve = dns.start()
+        self.addCleanup(dns.stop)
+        transport = patch.object(requests.adapters.HTTPAdapter, "send", side_effect=self._respond)
+        self.send = transport.start()
+        self.addCleanup(transport.stop)
+        self.headers = {"Content-Type": "image/jpeg"}
+        self.body = self._photo((450, 353))
+
+    @staticmethod
+    def _photo(size: tuple[int, int], orientation: int = 1) -> bytes:
+        from PIL import Image
+
+        data = io.BytesIO()
+        image = Image.new("RGB", size, "navy")
+        exif = image.getexif()
+        exif[274] = orientation
+        image.save(data, "JPEG", exif=exif)
+        return data.getvalue()
+
+    def _respond(self, request, **kwargs) -> requests.Response:
+        response = requests.Response()
+        response.url = request.url
+        response.request = request
+        response.status_code = 302 if "Location" in self.headers else 200
+        response.headers.update(self.headers)
+        response.raw = io.BytesIO(self.body)
+        return response
+
+    def _fetch(self, *flags: str, url: str = IMAGE_URL) -> int:
+        with redirect_stdout(io.StringIO()), redirect_stderr(self.errors):
+            return image_search.main([
+                "--from-url", url, "--filename", self.output.name, "-o", str(self.directory), *flags,
+            ])
+
+    def _item(self) -> dict:
+        item, = json.loads(self.sources.read_text(encoding="utf-8"))["items"]
+        return item
+
+    def test_explicit_referer_is_separate_from_manual_provenance_and_preserves_slide(self) -> None:
+        prior = {"filename": self.output.name, "slide": "05", "required_terms": ["Mogao"]}
+        self.sources.write_text(json.dumps({"items": [prior]}), encoding="utf-8")
+        referer = "https://museum.example/viewer/"
+        credit = "Dunhuang Academy, Mogao Cave 257"
+        code = self._fetch(
+            "--referer", referer, "--source-page", self.SOURCE_PAGE, "--attribution", credit,
+            "--min-width", "400", "--min-height", "300",
+        )
+        self.assertEqual(code, 0, self.errors.getvalue())
+        self.send.assert_called_once()
+        request, = self.send.call_args.args
+        self.assertEqual(request.url, self.IMAGE_URL)
+        self.assertEqual(request.headers["Referer"], referer)
+        self.assertEqual(request.headers["User-Agent"], image_search.USER_AGENT)
+        item = self._item()
+        self.assertEqual(item["source_page_url"], self.SOURCE_PAGE)
+        self.assertEqual(item["download_url"], self.IMAGE_URL)
+        self.assertEqual(item["attribution_text"], credit)
+        self.assertNotIn(referer, self.sources.read_text(encoding="utf-8"))
+        self.assertEqual((item["width"], item["height"]), (450, 353))
+        self.assertEqual((item["slide"], item["required_terms"]), ("05", ["Mogao"]))
+        self.assertEqual((item["status"], item["license_tier"]), ("manual", "manual"))
+        self.assertFalse(item["attribution_required"])
+
+    def test_source_page_alone_does_not_send_a_referer(self) -> None:
+        self.assertEqual(self._fetch("--archival", "--source-page", self.SOURCE_PAGE), 0)
+        self.assertNotIn("Referer", self.send.call_args.args[0].headers)
+        self.assertEqual(self._item()["source_page_url"], self.SOURCE_PAGE)
+
+    def test_default_size_and_manual_provenance_are_unchanged(self) -> None:
+        parser = image_search.build_parser()
+        defaults = parser.parse_args([])
+        self.assertEqual((defaults.min_width, defaults.min_height), (1200, 800))
+        custom = parser.parse_args(["--from-url", self.IMAGE_URL, "--min-width", "1200", "--archival"])
+        self.assertEqual((custom.min_width, custom.min_height), (1200, 240))
+        self.assertEqual(self._fetch(), 1)
+        self.assertIn("1200x800", self.errors.getvalue())
+        self.assertFalse(self.output.exists())
+        self.assertFalse(self.sources.exists())
+        self.body = self._photo((1200, 800))
+        self.assertEqual(self._fetch(), 0)
+        self.assertEqual(self._item()["source_page_url"], self.IMAGE_URL)
+        self.assertEqual(self._item()["attribution_text"], "")
+        self.assertNotIn("Referer", self.send.call_args.args[0].headers)
+
+    def test_archival_respects_each_explicit_minimum_and_automated_floor_stays_active(self) -> None:
+        for size, flags, expected in (
+            ((319, 300), (), 1),
+            ((400, 239), (), 1),
+            ((320, 240), ("--min-width", "321"), 1),
+            ((320, 240), (), 0),
+            ((320, 180), ("--min-height", "180"), 0),
+        ):
+            with self.subTest(size=size, flags=flags):
+                self.body = self._photo(size)
+                self.assertEqual(self._fetch("--archival", *flags), expected, self.errors.getvalue())
+        with redirect_stderr(io.StringIO()):
+            self.assertFalse(image_search._validate_downloaded_quality(self.output))
+
+    def test_explicit_minimum_uses_exif_oriented_size(self) -> None:
+        self.body = self._photo((400, 600), orientation=6)
+        self.assertEqual(self._fetch("--min-width", "400", "--min-height", "300"), 0)
+        item = self._item()
+        self.assertEqual((item["width"], item["height"]), (600, 400))
+
+    def test_unsafe_urls_fail_before_transport(self) -> None:
+        for option in ("--referer", "--source-page", "--from-url"):
+            for url in ("file:///image", "http://127.0.0.1/", "https://museum.example/\r\nInjected: value"):
+                with self.subTest(option=option, url=url):
+                    code = self._fetch(url=url) if option == "--from-url" else self._fetch(option, url)
+                    self.assertEqual(code, 1)
+        self.resolve.return_value.append((socket.AF_INET, socket.SOCK_STREAM, 6, "", ("10.0.0.1", 0)))
+        self.assertEqual(self._fetch("--referer", self.SOURCE_PAGE), 1)
+        self.send.assert_not_called()
+        self.assertFalse(self.sources.exists())
+
+    def test_private_redirect_and_non_image_responses_leave_prior_files_intact(self) -> None:
+        self.output.write_bytes(b"prior")
+        self.sources.write_bytes(b'{"items":[]}')
+        self.headers["Location"] = "http://[::1]/"
+        self.assertEqual(self._fetch("--archival"), 1)
+        self.send.assert_called_once()
+        self.assertIn("non-public", self.errors.getvalue())
+        self.headers = {"Content-Type": "text/html; charset=UTF-8"}
+        self.assertEqual(self._fetch("--archival"), 1)
+        self.assertIn("text/html", self.errors.getvalue())
+        self.headers = {"Content-Type": "image/jpeg"}
+        self.body = b"not an image"
+        self.assertEqual(self._fetch("--archival"), 1)
+        self.assertEqual(self.output.read_bytes(), b"prior")
+        self.assertEqual(self.sources.read_bytes(), b'{"items":[]}')
+
+    def test_direct_url_options_are_rejected_in_search_mode(self) -> None:
+        for flags in (("--archival",), ("--attribution", "Museum"),
+                      ("--source-page", self.SOURCE_PAGE), ("--referer", self.SOURCE_PAGE)):
+            with self.subTest(flags=flags), redirect_stderr(self.errors), self.assertRaises(SystemExit) as error:
+                image_search.main(["mural", "--filename", self.output.name, *flags])
+            self.assertEqual(error.exception.code, 2)
+        self.send.assert_not_called()
 
 
 class ImageSearchPromotionTests(unittest.TestCase):
@@ -130,6 +284,188 @@ class ImageSearchPromotionTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class BatchPromotionTests(unittest.TestCase):
+    def setUp(self) -> None:
+        from PIL import Image
+
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.output = Path(tmp.name)
+        self.sources = self.output / "image_sources.json"
+        buffer = io.BytesIO()
+        Image.new("RGB", (960, 640), "navy").save(buffer, "JPEG")
+        self.original = buffer.getvalue()
+
+        def download(_url: str, destination: str, **_kwargs) -> None:
+            Path(destination).write_bytes(self.original)
+
+        mock_download = patch.object(image_search, "download_image", side_effect=download)
+        self.download = mock_download.start()
+        self.addCleanup(mock_download.stop)
+
+    def _selection(self, stem: str, *, credit: bool = False, legacy: bool = False) -> dict:
+        pool = self.output / "candidates" / stem
+        pool.mkdir(parents=True)
+        target = f"{stem}.jpg"
+        candidate = "candidate_03.jpg"
+        if legacy:
+            (pool / candidate).write_bytes(self.original)
+        metadata = {
+            "target_filename": target,
+            "candidate_storage": "original" if legacy else "thumbnail-only",
+            "request": {"query": stem, "purpose": "old", "slide": "01", "min_width": 800},
+            "candidates": [{
+                "filename": candidate, "provider": "wikimedia", "title": stem,
+                "author": "A. Photographer",
+                "source_page_url": f"https://example.invalid/{stem}",
+                "download_url": f"https://example.invalid/{target}",
+                "license_tier": "attribution-required" if credit else "no-attribution",
+                "license_name": "CC BY 4.0" if credit else "CC0",
+                "license_url": f"https://example.invalid/licenses/{stem}",
+            }],
+        }
+        (pool / "candidates.json").write_text(json.dumps(metadata), encoding="utf-8")
+        return {"filename": target, "candidate": candidate, "purpose": "hero", "slide": "04_scene"}
+
+    def _run(self, payload: list | dict, *extra: str, from_file: bool = False) -> tuple[int, list]:
+        contents = json.dumps(payload)
+        source = "-"
+        if from_file:
+            path = self.output / "selections.json"
+            path.write_text(contents, encoding="utf-8")
+            source = str(path)
+        with (
+            patch.object(sys, "stdin", io.StringIO(contents)),
+            redirect_stdout(io.StringIO()) as stdout,
+            redirect_stderr(io.StringIO()),
+        ):
+            code = image_search.main(["--promote-batch", source, "-o", str(self.output), *extra])
+        return code, json.loads(stdout.getvalue())["items"]
+
+    def test_promote_file_downloads_only_selected_original_and_reconciles_queries(self) -> None:
+        river = self._selection("river", credit=True)
+        lake = self._selection("lake", legacy=True)
+        lake.update(strict_no_attribution=True, slide=5)
+        queries = self.output / "image_queries.json"
+        queries.write_text(json.dumps({"items": [
+            {"filename": row["filename"], "status": "Needs-Selection", "query": "water"}
+            for row in (river, lake)
+        ]}), encoding="utf-8")
+        code, rows = self._run({"items": [river, lake]}, "--batch", str(queries), from_file=True)
+        self.assertEqual(code, 0, rows)
+        self.assertEqual([row["status"] for row in rows], ["ok", "ok"])
+        self.download.assert_called_once()
+        self.assertEqual(self.download.call_args.args[0], "https://example.invalid/river.jpg")
+        sources = json.loads(self.sources.read_text(encoding="utf-8"))["items"]
+        self.assertEqual([row["slide"] for row in sources], ["04_scene", "5"])
+        self.assertEqual([row["attribution_required"] for row in sources], [True, False])
+        self.assertEqual([row["license_name"] for row in sources], ["CC BY 4.0", "CC0"])
+        for row, stem in zip(sources, ("river", "lake")):
+            self.assertEqual(row["filename"], f"{stem}.jpg")
+            self.assertEqual(row["purpose"], "hero")
+            self.assertEqual(row["search_query"], stem)
+            self.assertEqual(row["provider"], "wikimedia")
+            self.assertEqual(row["source_page_url"], f"https://example.invalid/{stem}")
+            self.assertEqual(row["download_url"], f"https://example.invalid/{stem}.jpg")
+            self.assertEqual(row["license_url"], f"https://example.invalid/licenses/{stem}")
+            self.assertEqual(row["author"], "A. Photographer")
+            self.assertIn(row["author"], row["attribution_text"])
+            self.assertIn(row["license_name"], row["attribution_text"])
+            self.assertEqual((row["width"], row["height"]), (960, 640))
+            self.assertEqual(row["status"], "promoted")
+            self.assertTrue((self.output / row["filename"]).is_file())
+            meta = self.output / "candidates" / stem / "candidates.json"
+            self.assertEqual(json.loads(meta.read_text(encoding="utf-8"))["selected"], "candidate_03.jpg")
+        statuses = json.loads(queries.read_text(encoding="utf-8"))["items"]
+        self.assertEqual([row["status"] for row in statuses], ["Sourced", "Sourced"])
+
+    def test_stdin_isolates_invalid_rows_and_rejects_strict_credit_before_download(self) -> None:
+        first = self._selection("river")
+        credit = self._selection("city", credit=True)
+        last = self._selection("lake")
+        code, rows = self._run([
+            first, None, dict(last, filename="../lake.jpg"), dict(credit, strict_no_attribution=True),
+            dict(last, slide=False), dict(last, strict_no_attribution="false"), first, last,
+        ])
+        self.assertEqual(code, 1)
+        self.assertEqual([row["status"] for row in rows], ["ok"] + ["error"] * 6 + ["ok"])
+        self.assertIn("no-attribution", rows[3]["error"])
+        self.assertIn("duplicate", rows[6]["error"])
+        self.assertEqual(self.download.call_count, 2)
+        sources = json.loads(self.sources.read_text(encoding="utf-8"))["items"]
+        self.assertEqual([row["filename"] for row in sources], ["river.jpg", "lake.jpg"])
+        self.assertFalse((self.output / "city.jpg").exists())
+
+    def test_cli_strict_flag_also_applies_to_single_and_cannot_be_weakened_by_row(self) -> None:
+        credit = self._selection("city", credit=True)
+        with redirect_stderr(io.StringIO()):
+            code = image_search.main([
+                "--promote", credit["candidate"], "--filename", credit["filename"],
+                "-o", str(self.output), "--strict-no-attribution",
+            ])
+        self.assertEqual(code, 1)
+        code, rows = self._run([dict(credit, strict_no_attribution=False)], "--strict-no-attribution")
+        self.assertEqual(code, 1)
+        self.assertIn("no-attribution", rows[0]["error"])
+        self.download.assert_not_called()
+        self.assertFalse(self.sources.exists())
+
+    def test_promote_preserves_credit_for_legacy_pool_without_tier(self) -> None:
+        items = [self._selection(stem, credit=True) for stem in ("missing", "legacy")]
+        for stem in ("missing", "legacy"):
+            path = self.output / "candidates" / stem / "candidates.json"
+            pool = json.loads(path.read_text(encoding="utf-8"))
+            entry, = pool["candidates"]
+            del entry["license_tier"]
+            if stem == "missing":
+                del entry["license_name"], entry["license_url"]
+            path.write_text(json.dumps(pool), encoding="utf-8")
+        code, rows = self._run(items)
+        self.assertEqual(code, 1)
+        self.assertEqual([row["status"] for row in rows], ["error", "ok"])
+        self.assertFalse((self.output / "missing.jpg").exists())
+        source, = json.loads(self.sources.read_text(encoding="utf-8"))["items"]
+        self.assertEqual(source["filename"], "legacy.jpg")
+        self.assertTrue(source["attribution_required"])
+
+    def test_reject_shared_query_and_provenance_path(self) -> None:
+        self.sources.write_bytes(b'{"items":[]}')
+        code, rows = self._run([self._selection("river")], "--batch", str(self.sources))
+        self.assertEqual(code, 1)
+        self.assertIn("separate files", rows[0]["error"])
+        self.download.assert_not_called()
+        self.assertEqual(self.sources.read_bytes(), b'{"items":[]}')
+
+    def test_atomic_manifest_failure_restores_image_and_keeps_prior_and_later_successes(self) -> None:
+        selections = [self._selection(stem) for stem in ("river", "city", "lake")]
+        city = self.output / "city.jpg"
+        city.write_bytes(b"prior image")
+        custom = self.output / "custom.json"
+        prior = {"filename": "city.jpg", "author": "Original"}
+        custom.write_text(json.dumps({"items": [prior]}), encoding="utf-8")
+        replace = image_search.os.replace
+
+        def fail_city_provenance(source, destination) -> None:
+            if destination == custom:
+                records = json.loads(Path(source).read_text(encoding="utf-8"))["items"]
+                if records[-1]["filename"] == "city.jpg":
+                    raise OSError("simulated write failure")
+            replace(source, destination)
+
+        with patch.object(image_search.os, "replace", side_effect=fail_city_provenance):
+            code, rows = self._run(selections, "--manifest", str(custom))
+        self.assertEqual(code, 1)
+        self.assertEqual([row["status"] for row in rows], ["ok", "error", "ok"])
+        self.assertIn("simulated write failure", rows[1]["error"])
+        self.assertEqual(city.read_bytes(), b"prior image")
+        meta = self.output / "candidates" / "city" / "candidates.json"
+        self.assertNotIn("selected", json.loads(meta.read_text(encoding="utf-8")))
+        sources = json.loads(custom.read_text(encoding="utf-8"))["items"]
+        self.assertEqual(sources[0], prior)
+        self.assertEqual([row["filename"] for row in sources[1:]], ["river.jpg", "lake.jpg"])
+        self.assertFalse(self.sources.exists())
 
 
 class CandidatePoolContinuationTests(unittest.TestCase):
@@ -309,3 +645,85 @@ class RequiredTermsGateTests(unittest.TestCase):
         self.assertEqual(missing("Tehran, Iran", ("Iran",)), [])
         self.assertEqual(missing("LiberationMonument at night", ("Liberation Monument",)), [])
         self.assertEqual(missing("重庆 解放 碑", ("解放碑",)), [])
+
+    def test_review_scorer_rejects_zero_match_single_group_noise(self) -> None:
+        from image_sources.provider_common import (
+            AssetCandidate,
+            ImageSearchRequest,
+            LICENSE_TIER_NO_ATTRIBUTION,
+            score_review_candidate,
+        )
+
+        req = ImageSearchRequest(
+            query="Long March 5B liftoff Wenchang",
+            filename="launch_cz5b.jpg",
+            required_terms=("Long March 5B|长征五号B|CZ-5B",),
+        )
+        noise = AssetCandidate(
+            provider="pexels",
+            title="Bright and vibrant view of New York City skyscrapers",
+            license_tier=LICENSE_TIER_NO_ATTRIBUTION,
+            width=1920,
+            height=1280,
+            discovery_query="长征五号B 发射",
+        )
+        self.assertEqual(score_review_candidate(noise, req), float("-inf"))
+
+        exact = AssetCandidate(
+            provider="wikimedia",
+            title="Long March 5B Y3 liftoff Wenchang",
+            author="CMSA",
+            license_tier=LICENSE_TIER_NO_ATTRIBUTION,
+            width=1920,
+            height=1280,
+            discovery_query="Long March 5B liftoff Wenchang",
+        )
+        self.assertGreater(score_review_candidate(exact, req), 20000.0)
+
+    def test_review_scorer_allows_multi_group_near_match_only_when_relevant(self) -> None:
+        from image_sources.provider_common import (
+            AssetCandidate,
+            ImageSearchRequest,
+            LICENSE_TIER_NO_ATTRIBUTION,
+            score_review_candidate,
+        )
+
+        req = ImageSearchRequest(
+            query="Chongqing Jiefangbei skyline",
+            filename="jfb.jpg",
+            required_terms=("Chongqing|重庆", "Jiefangbei|解放碑"),
+        )
+        near = AssetCandidate(
+            provider="pexels",
+            title="Chongqing skyline plaza at night",
+            license_tier=LICENSE_TIER_NO_ATTRIBUTION,
+            width=1920,
+            height=1280,
+            discovery_query="Chongqing skyline",
+        )
+        self.assertGreater(score_review_candidate(near, req), float("-inf"))
+
+        unrelated = AssetCandidate(
+            provider="pexels",
+            title="Cargo ship sailing on open sea",
+            license_tier=LICENSE_TIER_NO_ATTRIBUTION,
+            width=1920,
+            height=1280,
+            discovery_query="重庆 解放碑",
+        )
+        self.assertEqual(score_review_candidate(unrelated, req), float("-inf"))
+
+        cjk_req = ImageSearchRequest(
+            query="重庆 解放碑",
+            filename="jfb_zh.jpg",
+            required_terms=("Chongqing|重庆", "Jiefangbei|解放碑"),
+        )
+        cjk_no_chunk = AssetCandidate(
+            provider="pexels",
+            title="Chongqing random bowl of noodles",
+            license_tier=LICENSE_TIER_NO_ATTRIBUTION,
+            width=1920,
+            height=1280,
+            discovery_query="解放碑 夜景",
+        )
+        self.assertEqual(score_review_candidate(cjk_no_chunk, cjk_req), float("-inf"))
