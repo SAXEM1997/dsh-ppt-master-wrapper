@@ -37,6 +37,7 @@ from console_encoding import configure_utf8_stdio, read_utf8_stdin
 from pptx_shapes import CONNECTOR_PRESET_TYPES, get_preset_registry
 from pptx_shapes.semantics import get_preset_shape_semantics
 from pptx_to_svg.preset_authoring import (
+    authored_preset_layout,
     normalize_preset_adjustments,
     render_preset_clip_path_fragment,
     render_preset_shape_fragment,
@@ -69,6 +70,8 @@ _BATCH_ITEM_FIELDS = frozenset({
     "id",
     "frame",
     "object_kind",
+    "start_target",
+    "end_target",
     "name",
     *_STYLE_FIELDS,
     "filter_id",
@@ -169,10 +172,12 @@ def build_parser() -> argparse.ArgumentParser:
         nargs=4,
         type=float,
         metavar=("X", "Y", "W", "H"),
-        help=(
-            "Also evaluate the text rectangle for this page frame and print it "
-            "as text_rectangle_px (page coordinates, same as render --frame)."
-        ),
+        help="Evaluate DrawingML text layout bounds and connection sites in the frame's parent coordinates.",
+    )
+    describe_parser.add_argument(
+        "--rotate",
+        type=float,
+        help="Rotate clockwise around the --frame center in degrees. Text bounds stay axis-aligned.",
     )
     describe_parser.add_argument(
         "--adjust",
@@ -254,6 +259,10 @@ def build_parser() -> argparse.ArgumentParser:
     )
     for end in ("start", "end"):
         render_parser.add_argument(
+            f"--{end}-target", metavar="ID:IDX",
+            help=f"Attach the connector {end} to a same-page SVG shape and zero-based site.",
+        )
+        render_parser.add_argument(
             f"--marker-{end}",
             help=(
                 f"Local marker id or url(#id) at the {end} of an unfilled, "
@@ -334,7 +343,8 @@ def build_parser() -> argparse.ArgumentParser:
     expand_parser.add_argument(
         "--json",
         action="store_true",
-        help="Emit machine-readable summary JSON to stdout.",
+        help="Report newly expanded items with parent-local axis-aligned DrawingML text bounds "
+             "after center rotation (text_rect_px or null) and rotated text_corners_px.",
     )
     return parser
 
@@ -368,30 +378,24 @@ def main(argv: Sequence[str] | None = None) -> int:
             print(f"Unknown DrawingML preset: {args.preset!r}", file=sys.stderr)
             return 1
         definition = registry.get(args.preset)
+        if args.rotate is not None and args.frame is None:
+            print("Error: --rotate requires --frame X Y W H", file=sys.stderr)
+            return 1
+        layout = evaluated = None
         try:
             normalized_adjust = normalize_preset_adjustments(
                 _parse_adjustments(args.adjust)
             )
-        except ValueError as exc:
+            if args.frame is not None:
+                layout = authored_preset_layout(
+                    args.preset, tuple(args.frame), adjustments=normalized_adjust, rotate=args.rotate,
+                )
+                evaluated = layout.geometry
+            elif normalized_adjust:
+                evaluated = registry.evaluate(args.preset, 100000, 100000, adjustments=normalized_adjust)
+        except (OverflowError, ValueError) as exc:
             print(f"Error: {exc}", file=sys.stderr)
             return 1
-        evaluated = None
-        if args.frame is not None or normalized_adjust:
-            eval_w, eval_h = (
-                (args.frame[2], args.frame[3])
-                if args.frame is not None
-                else (100000.0, 100000.0)
-            )
-            try:
-                evaluated = registry.evaluate(
-                    args.preset,
-                    eval_w,
-                    eval_h,
-                    adjustments=normalized_adjust,
-                )
-            except (OverflowError, ValueError) as exc:
-                print(f"Error: {exc}", file=sys.stderr)
-                return 1
         angle_refs = {
             handle.angle_reference
             for handle in definition.handles
@@ -433,16 +437,8 @@ def main(argv: Sequence[str] | None = None) -> int:
             }
         )
         text_rectangle_px = None
-        if args.frame is not None and has_text_rectangle and evaluated is not None:
-            frame_x, frame_y, _frame_w, _frame_h = args.frame
-            rect = evaluated.text_rectangle
-            if rect is not None:
-                text_rectangle_px = {
-                    "x": round(frame_x + rect.left, 2),
-                    "y": round(frame_y + rect.top, 2),
-                    "width": round(rect.right - rect.left, 2),
-                    "height": round(rect.bottom - rect.top, 2),
-                }
+        if layout and layout.text_rect_px:
+            text_rectangle_px = dict(zip(("x", "y", "width", "height"), layout.text_rect_px))
         semantics = get_preset_shape_semantics().describe(args.preset)
         full_payload = {
             "preset": definition.name,
@@ -475,6 +471,14 @@ def main(argv: Sequence[str] | None = None) -> int:
             if args.compact
             else full_payload
         )
+        if layout:
+            payload["connection_sites_px"] = [
+                {"idx": i, "x": round(x, 2), "y": round(y, 2)}
+                for i, (x, y) in enumerate(layout.connection_sites_px)
+            ]
+            if layout.transform:
+                payload["transform"] = layout.transform
+                payload["text_corners_px"] = layout.text_corners_px or None
         print(json.dumps(payload, ensure_ascii=False, indent=2))
         return 0
 
@@ -509,6 +513,8 @@ def main(argv: Sequence[str] | None = None) -> int:
                 tuple(args.frame),
                 adjustments=adjustments,
                 object_kind=args.object_kind,
+                start_target=_parse_target(args.start_target),
+                end_target=_parse_target(args.end_target),
                 element_id=args.element_id,
                 name=args.name,
                 style=style,
@@ -522,11 +528,20 @@ def main(argv: Sequence[str] | None = None) -> int:
     return 0
 
 
+def _parse_target(value: object) -> tuple[str, int] | None:
+    if value is None:
+        return None
+    target, _, site = str(value).rpartition(":")
+    if not target or not site.isascii() or not site.isdecimal():
+        raise ValueError(f"Invalid connector target {value!r}, expected ID:IDX")
+    return target, int(site)
+
+
 def _validate_clip_path_disallowed_options(item: Mapping[str, object]) -> None:
     if item.get("object_kind", "shape") != "shape":
         raise ValueError("--as-clip-path cannot be combined with connector object_kind")
     disallowed = [
-        key for key in (*_STYLE_FIELDS, "filter_id", "name")
+        key for key in (*_STYLE_FIELDS, "filter_id", "name", "start_target", "end_target")
         if key in item and item[key] != ("none" if key in {"fill", "stroke"} else None)
     ]
     if disallowed:
@@ -646,6 +661,8 @@ def _render_batch_items(items: Sequence[object]) -> list[str]:
                     tuple(frame),
                     adjustments=adjustments,
                     object_kind=str(raw_item.get("object_kind", "shape")),
+                    start_target=_parse_target(raw_item.get("start_target")),
+                    end_target=_parse_target(raw_item.get("end_target")),
                     element_id=element_id,
                     name=(
                         str(raw_item["name"])
@@ -699,11 +716,14 @@ def _run_expand(
             changed_files += 1
             total_shapes += stats.shapes
             total_clips += stats.clips
-            per_file.append({
+            entry: dict[str, object] = {
                 "file": str(svg_path),
                 "shapes": stats.shapes,
                 "clips": stats.clips,
-            })
+            }
+            if stats.items:
+                entry["items"] = list(stats.items)
+            per_file.append(entry)
 
     if as_json:
         payload = {

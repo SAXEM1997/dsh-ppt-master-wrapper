@@ -24,6 +24,7 @@ from __future__ import annotations
 
 import math
 import re
+from dataclasses import dataclass
 from typing import Mapping
 from xml.etree import ElementTree as ET
 
@@ -32,6 +33,7 @@ from pptx_shapes import (
     OOXML_COORDINATE_MAX,
     OOXML_COORDINATE_MIN,
     SUPPORTED_OPERATORS,
+    EvaluatedPresetGeometry,
     get_preset_registry,
     resolve_preset_preview_hash,
     svg_preset_preview_fingerprint,
@@ -79,9 +81,14 @@ _STYLE_ATTRS = (
 )
 _EFFECT_ATTRS = ("filter",)
 _PRESENTATION_ATTRS = (*_STYLE_ATTRS, *_EFFECT_ATTRS)
+CONNECTOR_ENDPOINT_ATTRS = tuple(
+    f"data-pptx-{end}-{field}"
+    for end in ("start", "end") for field in ("shape-id", "site")
+)
 _SEMANTIC_ATTRS = (
     AUTHORING_ATTR,
     FIXED_ROUTE_ATTR,
+    *CONNECTOR_ENDPOINT_ATTRS,
     "data-pptx-object",
     "data-pptx-prst",
     "data-pptx-frame",
@@ -100,6 +107,85 @@ def _validate_fixed_route(preset: str, value: str | None) -> None:
         raise ValueError(f'{FIXED_ROUTE_ATTR}="1" requires a bent connector preset')
 
 
+def connector_target(attrs: Mapping[str, str], end: str) -> tuple[str, int] | None:
+    """Read one optional SVG target or an imported numeric shape reference."""
+    target = attrs.get(f"data-pptx-{end}-shape-id")
+    site = attrs.get(f"data-pptx-{end}-site")
+    if target is None and site is None:
+        return None
+    if attrs.get("data-pptx-object") != "connector":
+        raise ValueError(f'Connector {end} binding requires data-pptx-object="connector"')
+    if target is None or site is None:
+        raise ValueError(f"Connector {end} endpoint requires both shape-id and site")
+    if target.isascii() and target.isdecimal() and AUTHORING_ATTR not in attrs:
+        if not 2 <= int(target) <= 0xFFFFFFFF:
+            raise ValueError(f"Connector {end} shape-id is out of range")
+    elif not _ID_RE.fullmatch(target):
+        raise ValueError(f"Invalid connector {end} SVG shape-id {target!r}")
+    if not re.fullmatch(r"[0-9]+", site) or int(site) > 0xFFFFFFFF:
+        raise ValueError(f"Invalid connector {end} site {site!r}, use an unsigned integer")
+    return target, int(site)
+
+
+def _preset_rotation(x, y, width, height, rotate):
+    degrees = _rotation_degrees(rotate)
+    if not degrees:
+        return ""
+    return f"rotate({fmt_num(degrees, 8)} {fmt_num(x + width / 2, 8)} {fmt_num(y + height / 2, 8)})"
+
+
+@dataclass(frozen=True)
+class PresetLayout:
+    """DrawingML layout references in the preset parent's local SVG coordinates."""
+
+    geometry: EvaluatedPresetGeometry
+    transform: str
+    connection_sites_px: tuple[tuple[float, float], ...]
+    text_rect_px: tuple[float, float, float, float] | None = None
+    text_corners_px: tuple[tuple[float, float], ...] = ()
+
+
+def authored_preset_layout(
+    preset: str,
+    frame: tuple[float, float, float, float],
+    *,
+    adjustments: Mapping[str, str],
+    rotate: float | None = None,
+) -> PresetLayout:
+    """Project normalized guides into the parent using only the atom's own center rotation."""
+    from svg_to_pptx.drawingml.utils import parse_transform_matrix, transform_point
+
+    kind = "connector" if preset in CONNECTOR_PRESET_TYPES else "shape"
+    x, y, width, height = _validate_frame(frame, kind, canonicalize=True)
+    geometry = get_preset_registry().evaluate(preset, width, height, adjustments=adjustments)
+    transform = _preset_rotation(x, y, width, height, rotate)
+    matrix = parse_transform_matrix(transform)
+
+    def project(u, v):
+        return transform_point(matrix, x + u, y + v)
+
+    sites = tuple(project(site.position.x, site.position.y) for site in geometry.connections)
+    rect = geometry.text_rectangle
+    if rect is None or kind == "connector":
+        return PresetLayout(geometry, transform, sites)
+    # Check the original extents first. Taking min/max would hide inverted guides (e.g. pie).
+    if not all(math.isfinite(v) and v > 0 for v in (rect.right - rect.left, rect.bottom - rect.top)):
+        return PresetLayout(geometry, transform, sites)
+    corners = (
+        project(rect.left, rect.top), project(rect.right, rect.top),
+        project(rect.right, rect.bottom), project(rect.left, rect.bottom),
+    )
+    if not all(math.isfinite(value) for point in corners for value in point):
+        return PresetLayout(geometry, transform, sites)
+    xs, ys = zip(*corners)
+    left, top = min(xs), min(ys)
+    bounds = (round(left, 2), round(top, 2), round(max(xs) - left, 2), round(max(ys) - top, 2))
+    if not all(math.isfinite(value) for value in bounds) or min(bounds[2:]) <= 0:
+        return PresetLayout(geometry, transform, sites)
+    rounded = tuple((round(u, 2), round(v, 2)) for u, v in corners)
+    return PresetLayout(geometry, transform, sites, bounds, rounded)
+
+
 def render_preset_shape_fragment(
     preset: str,
     frame: tuple[float, float, float, float],
@@ -107,6 +193,8 @@ def render_preset_shape_fragment(
     adjustments: Mapping[str, str | int | float] | None = None,
     object_kind: str = "shape",
     fixed_route: bool = False,
+    start_target: tuple[str, int] | None = None,
+    end_target: tuple[str, int] | None = None,
     element_id: str,
     name: str | None = None,
     style: Mapping[str, str] | None = None,
@@ -161,6 +249,11 @@ def render_preset_shape_fragment(
     if fixed_route:
         _validate_fixed_route(preset, "1")
         semantic_attrs[FIXED_ROUTE_ATTR] = "1"
+    for end, target in (("start", start_target), ("end", end_target)):
+        if target is not None:
+            semantic_attrs[f"data-pptx-{end}-shape-id"] = target[0]
+            semantic_attrs[f"data-pptx-{end}-site"] = str(target[1])
+            connector_target(semantic_attrs, end)
     if name:
         semantic_attrs["data-pptx-shape-name"] = name
     for guide_name, formula in adjustment_values.items():
@@ -184,15 +277,7 @@ def render_preset_shape_fragment(
         if not _has_visible_stroke(style_attrs):
             raise ValueError("Authored connector requires a visible stroke")
     _validate_gradient_stroke_layers(preset, rendered.paths, style_attrs)
-    rotate_transform: str | None = None
-    rotate_deg = _rotation_degrees(rotate)
-    if rotate_deg != 0.0:
-        cx = x + width / 2.0
-        cy = y + height / 2.0
-        rotate_transform = (
-            f"rotate({fmt_num(rotate_deg, 8)} "
-            f"{fmt_num(cx, 8)} {fmt_num(cy, 8)})"
-        )
+    rotate_transform = _preset_rotation(x, y, width, height, rotate)
 
     group_attrs = {
         "id": element_id,
@@ -201,7 +286,7 @@ def render_preset_shape_fragment(
     }
     if filter_ref is not None:
         group_attrs["filter"] = filter_ref
-    if rotate_transform is not None:
+    if rotate_transform:
         group_attrs["transform"] = rotate_transform
     return (
         f'<g{attrs_to_xml(group_attrs)}>\n'
@@ -419,6 +504,11 @@ def validate_authored_preset_group(group: ET.Element) -> list[str]:
     encoding = authored_preset_encoding(group)
     if encoding is None:
         return []
+    try:
+        for end in ("start", "end"):
+            connector_target(group.attrib, end)
+    except ValueError as exc:
+        return [str(exc)]
     if encoding == "compact":
         return _validate_compact_authored_preset_group(group)
     return _validate_expanded_authored_preset_group(group)

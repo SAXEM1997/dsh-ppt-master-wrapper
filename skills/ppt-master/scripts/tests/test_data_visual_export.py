@@ -18,6 +18,7 @@ SCRIPTS_DIR = Path(__file__).resolve().parents[1]
 if str(SCRIPTS_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPTS_DIR))
 
+from pptx_delivery_check import audit_pptx_delivery  # noqa: E402
 from pptx_ooxml.ooxml import (  # noqa: E402
     CHART_REL_TYPE,
     NS,
@@ -30,6 +31,8 @@ from pptx_ooxml.ooxml import (  # noqa: E402
 from svg_to_pptx.pptx_package.cli import main as export_main  # noqa: E402
 from visualization_layout import render  # noqa: E402
 
+FRAME = {"x": 75, "y": 95, "width": 940, "height": 440}
+
 
 def _cases() -> dict:
     def chart(values, other=None, **options):
@@ -41,7 +44,7 @@ def _cases() -> dict:
     orders, returns = [10, 24, 32, 15], [3, 5, 4, 6]
     return {
         "column_chart": chart([6, -4, 0, 12]),
-        "horizontal_bar_chart": chart(orders),
+        "horizontal_bar_chart": chart(orders, value_title="Order volume", unit="万", font_size=16),
         "grouped_bar_chart": chart(orders, returns),
         "stacked_bar_chart": chart(orders, returns, show_totals=True),
         "line_chart": chart([12, None, 24, 32]),
@@ -93,7 +96,20 @@ class DataVisualExportTests(unittest.TestCase):
         self.assertTrue(8 <= right < 100)
         self.assertIn("%", axes["r"].find("c:numFmt", NS).get("formatCode"))
 
-    def _check_chart(self, deck, part, node, kind, series):
+    def _check_horizontal_axis(self, chart, spec):
+        axis, = chart.findall(".//c:valAx", NS)
+        self.assertEqual(axis.find("c:axPos", NS).get("val"), "b")
+        self.assertEqual(axis.findtext("c:title//a:t", namespaces=NS), spec["value_title"])
+        layout, = chart.findall(".//c:plotArea/c:layout/c:manualLayout", NS)
+        self.assertEqual(layout.find("c:layoutTarget", NS).get("val"), "inner")
+        x, y, w, h = (float(layout.find(f"c:{key}", NS).get("val")) for key in "xywh")
+        self.assertTrue(0 <= x < x + w <= 1)
+        self.assertTrue(0 <= y < y + h <= 1)
+        bottom = (1 - y - h) * FRAME["height"]
+        self.assertAlmostEqual(bottom, 4.05 * spec["font_size"], delta=0.01)
+
+    def _check_chart(self, deck, part, node, kind, spec):
+        series = spec["series"]
         path = self._target(deck, part, node, CHART_REL_TYPE)
         chart = ET.fromstring(deck.read(path))
         if kind == "dual_axis_line_chart":
@@ -104,6 +120,8 @@ class DataVisualExportTests(unittest.TestCase):
             grouping = "stacked" if kind == "stacked_bar_chart" else "clustered"
             self.assertEqual(bars.find("c:barDir", NS).get("val"), direction)
             self.assertEqual(bars.find("c:grouping", NS).get("val"), grouping)
+            if kind == "horizontal_bar_chart":
+                self._check_horizontal_axis(chart, spec)
         elif kind in {"area_chart", "stacked_area_chart"}:
             grouping = "stacked" if kind == "stacked_area_chart" else "standard"
             self.assertEqual(chart.find(".//c:areaChart/c:grouping", NS).get("val"), grouping)
@@ -153,6 +171,10 @@ class DataVisualExportTests(unittest.TestCase):
         with redirect_stdout(io.StringIO()), redirect_stderr(errors):
             status = export_main(args)
         self.assertEqual(status, 0, errors.getvalue())
+        if native:
+            report = audit_pptx_delivery(output)
+            self.assertEqual(report["errors"], [])
+            self.assertEqual(report["advisories"], [])
         books = set()
         with ZipFile(output) as deck:
             refs = _parse_slide_refs(deck)
@@ -169,7 +191,7 @@ class DataVisualExportTests(unittest.TestCase):
                     if not native:
                         self.assertTrue(slide.findall(".//p:sp//a:t", NS))
                     elif charts:
-                        books.add(self._check_chart(deck, ref.part_name, charts[0], kind, spec["series"]))
+                        books.add(self._check_chart(deck, ref.part_name, charts[0], kind, spec))
                     else:
                         cells = tables[0].findall("a:tr/a:tc", NS)
                         actual = ["".join(t.text or "" for t in cell.findall(".//a:t", NS)) for cell in cells]
@@ -180,6 +202,41 @@ class DataVisualExportTests(unittest.TestCase):
             self.assertEqual(len(books), 11 if native else 0)
             self.assertEqual(books, {name for name in deck.namelist() if name.endswith(".xlsx")})
 
+    def test_native_segment_labels_follow_visible_svg_points(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            project = Path(tmp)
+            source = project / "input"
+            source.mkdir()
+            for page, orientation in enumerate(("vertical", "horizontal"), 1):
+                svg = render(dict(key="stack", type="stacked_bar_chart", orientation=orientation,
+                                  frame=FRAME, unit="%", segment_labels=True, show_totals=True,
+                                  categories=["Q1", "Q2"], series=[dict(name="A", values=[0.1, 20]),
+                                                                 dict(name="B", values=[5, 8])]))
+                (source / f"{page:02}_stack.svg").write_text(
+                    f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1280 720">{svg}</svg>', encoding="utf-8")
+            output = project / "stack.pptx"
+            with redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()) as errors:
+                status = export_main([str(project), "--source", "input", "--quiet", "--primary-language", "en-US",
+                                      "--native-charts-and-tables", "-o", str(output)])
+            self.assertEqual(status, 0, errors.getvalue())
+            self.assertEqual(audit_pptx_delivery(output)["errors"], [])
+            with ZipFile(output) as deck:
+                charts = [name for name in deck.namelist() if name.startswith("ppt/charts/chart")
+                          and name.endswith(".xml")]
+                self.assertEqual(len(charts), 2)
+                for part in charts:
+                    chart = ET.fromstring(deck.read(part))
+                    dark, light = chart.findall(".//c:ser/c:dLbls", NS)
+                    self.assertIsNotNone(dark.find("c:dLbl/c:delete[@val='1']", NS))
+                    for labels, expected, color in [(dark, ["1"], "FFFFFF"), (light, ["0", "1"], "080D12")]:
+                        visible = labels.findall("c:dLbl[c:showVal]", NS)
+                        self.assertEqual([p.find("c:idx", NS).get("val") for p in visible], expected)
+                        for point in visible:
+                            self.assertEqual(point.find("c:showVal", NS).get("val"), "1")
+                            self.assertEqual(point.find("c:dLblPos", NS).get("val"), "ctr")
+                            self.assertEqual(point.find("c:numFmt", NS).get("formatCode"), '0.0"%"')
+                            self.assertEqual(point.find(".//a:srgbClr", NS).get("val"), color)
+
     def test_replacement_is_opt_in_and_preserves_the_source_data(self) -> None:
         cases = _cases()
         with tempfile.TemporaryDirectory() as tmp:
@@ -189,7 +246,7 @@ class DataVisualExportTests(unittest.TestCase):
             for page, (kind, fields) in enumerate(cases.items(), start=1):
                 fragment = render({
                     "key": kind.replace("_", "-"), "type": kind,
-                    "frame": {"x": 75, "y": 95, "width": 940, "height": 440}, **deepcopy(fields),
+                    "frame": FRAME, **deepcopy(fields),
                 })
                 self.assertNotIn("foreignObject", fragment)
                 (source / f"{page:02}_{kind}.svg").write_text(

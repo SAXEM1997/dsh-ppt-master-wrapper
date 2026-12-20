@@ -580,11 +580,10 @@ Suitability & manual replacement (a web top hit is metadata-relevant, not guaran
 - For exact subjects (landmarks, people, companies, products), use `--require-terms` or batch `required_terms` so visually plausible but wrong metadata is rejected before ranking. Example: `--require-terms Chongqing --require-terms "Jiefangbei|Liberation Monument"`. Keep proper-name / geography anchors; do not broaden to generic terms like `canyon`, `stone pillar`, or `ancient town` just to improve coverage.
 - When the current Generate agent can inspect images, use `--save-candidates`. The tool saves only the first ranked page of review-eligible provider previews (**8 by default**), writes `candidates/<stem>/review_sheet.jpg`, and leaves the target image and `image_sources.json` untouched. Standalone CLI use remains best-only unless this flag is explicit.
 - Compare the thumbnail set against the active Reference/Crop Policy. Only after one passes, run `--promote candidate_03.jpg --filename <name>.jpg`; this downloads and validates exactly that original. In batch mode, pass the same `--batch images/image_queries.json` so `Needs-Selection` becomes `Sourced`.
-- If no thumbnail passes and `has_more_candidates` is true, fetch `--candidate-page 2` with the same query and filename — the pool's saved `required_terms`, `query_variants`, orientation, and minimum dimensions are inherited unless given again, and a changed query is refused as a page continuation (start a new page-1 pool instead). In batch mode pass `--candidate-page 2` to rerun every `Needs-Selection` row at that page, or set one row's `candidate_page` to `next_candidate_page` and reset only it to `Pending`. Candidate numbering continues at 9, earlier pages stay in `candidates.json` (`saved_pages`) so any saved thumbnail remains promotable, and no original is downloaded. Only after the pool is exhausted should you materially change the identity wording, viewpoint, translation, alias, or disambiguator and generate a fresh pool.
+- Follow the [`image-searcher.md`](../../references/image-searcher.md) §5 replacement ladder on `no-pass`. Off-subject sheets stop as `pool-exhausted`. Use `--candidate-page 2` only for `next-page` when on-subject hits failed framing, crop or quality and `has_more_candidates` is true.
+- Keep the same query and filename. Single-query continuation inherits saved `required_terms`, `query_variants`, orientation and minimum dimensions unless overridden. A changed query requires a new page-1 pool. Batch `--candidate-page 2` advances every `Needs-Selection` row. For mixed outcomes copy each eligible row's `next_candidate_page` to `candidate_page` and reset only that row to `Pending`. Page 2 starts at rank 9. Earlier thumbnails in `candidates.json` (`saved_pages`) remain promotable without downloading originals.
 - Without multimodal inspection, omit `--save-candidates`. Best-only mode rejects visual-verification-required near matches, accepts only a strict metadata candidate, downloads one original, and records `selection_method: metadata-ranked`; if metadata cannot prove the entity or the active visual requirement, use `Needs-Manual` rather than claiming visual confirmation.
-- `--from-url <url> --filename <name>.jpg` downloads a user-chosen image URL and replaces the target (recorded `license_tier: manual`) — the model-agnostic manual path; works even without a multimodal model.
-
-Full review / escalation flow: [`image-searcher.md`](../../references/image-searcher.md) §5.
+- `--from-url <url> --filename <name>.jpg` downloads a directly selected public HTTP(S) image URL and replaces the target (recorded `license_tier: manual`, with public-host SSRF/redirect checks) — the model-agnostic manual and authoritative-archive path; works even without a multimodal model. Pair optionally with `--referer <url>` (HTTP `Referer` header for museum/archive hosts), `--source-page <url>` (recorded provenance page, no header sent), `--attribution "<text>"`, and `--archival` (`320×240` floor, overridable per axis via `--min-width`/`--min-height`).
 
 Output:
 
@@ -601,9 +600,9 @@ The full role-level reference (intent → query translation, on-slide attributio
 
 | Parameter | Default | Description |
 |---|---|---|
-| `query` (positional, required) | — | Simplified internally |
+| `query` (positional) | — | Required for single searches, simplified internally |
 | `--query-variant` | — | Repeatable alias/translation; batch rows use `query_variants` |
-| `--filename` (required) | — | Output filename matching the resource list |
+| `--filename` | — | Output filename matching the resource list, supplied per item in batches |
 | `-o / --output` | `.` | Output directory; manifest defaults to `<output>/image_sources.json` |
 | `--slide`, `--purpose`, `--orientation` | `""`, `""`, `any` | Recorded slide id; `background` / `hero` / `side` / `accent`; `landscape` / `portrait` / `square` |
 | `--min-width / --min-height` | `1200 / 800` | Downloaded-pixel floors; `--from-url` honors explicit lower overrides |
@@ -614,8 +613,34 @@ The full role-level reference (intent → query translation, on-slide attributio
 | `--max-candidates` | `8` | Page size; `0` = complete pool, debugging only |
 | `--candidate-page` | `1` | Ranked page; page 2 starts at rank 9. Single-query continuation inherits the saved pool request; batch reruns every `Needs-Selection` row at that page |
 | `--promote <candidate>` | — | Download exactly one selected original, enforce gates, write provenance |
-| `--from-url <url>` | — | Manual replacement recorded as `license_tier: manual`; works without vision |
-| `--manifest <path>` | `images/image_queries.json` | Override the manifest path |
+| `--promote-batch <file or ->` | — | Promote reviewed selections from JSON or stdin |
+| `--from-url <url>` | — | Direct public HTTP(S) replacement recorded as `license_tier: manual`; works without vision |
+| `--referer <url>` | — | Public HTTP(S) `Referer` header (`--from-url` only) |
+| `--source-page <url>` | — | Public provenance page URL stored in `source_page_url` (`--from-url` only; sends no `Referer`) |
+| `--attribution <text>` | `""` | Explicit credit stored in `attribution_text` (`--from-url` only; license stays `manual`) |
+| `--archival` | off | Lower `--from-url` minimum dimensions to `320×240` (explicit `--min-width`/`--min-height` override per axis) |
+| `--manifest <path>` | `<output>/image_sources.json` | Override the provenance path |
+| `--batch <path>` | — | Search a query manifest or reconcile its rows during promotion |
+
+### Reviewed selections
+
+```bash
+python3 scripts/image_search.py --promote-batch selections.json -o images --batch images/image_queries.json
+```
+
+Supply a JSON array or an `items` object. Use bare filenames from the reviewed
+pool for each target. Omit `--batch` for standalone pools.
+
+```json
+{"items":[{"candidate":"candidate_03.jpg","filename":"river.jpg","purpose":"hero","slide":"04","strict_no_attribution":true}]}
+```
+
+Each row requires `candidate`, `filename`, `purpose` and `slide`. The optional
+boolean `strict_no_attribution` can tighten the pool or CLI requirement.
+Promotions run in order through the single-selection checks. Each successful
+image has its own atomic provenance update. A later failure preserves earlier
+records. Check stdout `items` for each target's `status` and any `error`,
+including failures to reconcile an already promoted image. Any failure exits 1.
 
 ### Batch runner and ranking
 

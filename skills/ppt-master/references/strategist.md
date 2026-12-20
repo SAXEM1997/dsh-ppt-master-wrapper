@@ -37,7 +37,7 @@ Recommend from scenario and project init ([`canvas-formats.md`](canvas-formats.m
 
 ### b. Page Count Confirmation
 
-Follow [`plan-core.md`](./plan-core.md) §3 (narrow range in Stage 1 → exact count after Stage 1 → invariant roster after Gate 1).
+Follow [`plan-core.md`](./plan-core.md) §3 (internal Stage-1 range estimate → Stage-2 confirmed count or allowed range → exact count frozen before Gate 1, invariant after Gate 1).
 
 ### c. Communication Contract Confirmation
 
@@ -49,15 +49,15 @@ Stage 2 only; two independent layers (`mode` + `visual_style`).
 
 **Hard rule — top-down three-direction construction**: author three plainly distinct, project-fit solution intents from the confirmed contract and sources *before* touching catalog detail files. Use [`modes/_index.md`](./modes/_index.md), [`visual-styles/_index.md`](./visual-styles/_index.md), and [`image-renderings/_index.md`](./image-renderings/_index.md) as the sole basis selectors; freeze each direction's exact reference IDs from the indexes, read once only the deduplicated union of referenced detail files (a novel custom reads none; never glob or read unselected siblings), then write executable behavior prose. Never force safe/shifted/bold archetypes.
 
-- **Serialization**: serialize `mode: custom`, `visual_style: custom`, and `image_strategy.rendering: custom` with non-empty executable behavior prose (unless user or installed template fixed a catalog preset, which locks that preset ID). Record only actually used catalog IDs in `*_references` (never decorative second bases or rendering IDs inside `visual_style_references`).
+- **Serialization**: Confirm UI Stage-2 candidates always serialize `mode: custom`, `visual_style: custom`, and `image_strategy.rendering: custom` with non-empty localized executable behavior prose (when user or installed template fixes a catalog preset, place that preset ID in `*_references` and carry its behavior across all three candidates). Because Confirm UI forwards only the chosen values and behavior (not `*_references`), recover an unchanged fixed preset ID from retained Stage-1/template/user truth when writing `design_spec.md` and `spec_lock.md` (omitting `*_references` on locked presets per `spec_lock.schema.json`; never overwrite a user-edited custom behavior with an old preset). For custom outputs record only actually used catalog IDs in `*_references` (never decorative second bases or rendering IDs inside `visual_style_references`).
 - **Real differentiation**: the three directions must differ meaningfully as designs across open components (not merely names or notes); fixed user/template truth stays repeated across all three.
 - **Layer 1 — Mode**: 🚧 GATE: `modes/_index.md` is the sole mode-basis authority (`pyramid` / `narrative` / `instructional` / `showcase` / `briefing` / `custom`). User outlines are References unless explicitly final; Beautify ([`beautify-pptx.md`](../workflows/profiles/beautify-pptx.md)) keeps 1:1 verbatim slides/order and redesigns only layout/hierarchy/rhythm/rendering.
-- **Layer 2 — Visual style**: 🚧 GATE: `visual-styles/_index.md` is the sole style-basis authority. Apply [`visual-styles/_index.md`](./visual-styles/_index.md) §2's subject-derived shape-language check without naming concrete presets. Write `visual_style_behavior` positively as the concrete shape character, composition, density, whitespace, typography, and texture it *uses* — never generic filler ("modern/clean/minimal"), a list of avoidances, or any restriction outside [`visual-styles/_index.md`](./visual-styles/_index.md)'s capability boundary (prohibitions belong only to explicit user/material constraints). Give each direction a localized `name` and 1–2 sentence `note` exposing no catalog IDs.
+- **Layer 2 — Visual style**: 🚧 GATE: `visual-styles/_index.md` is the sole style-basis authority. Apply [`visual-styles/_index.md`](./visual-styles/_index.md) §2's subject-derived shape-language check without naming concrete presets, and author `visual_style_behavior` per [`visual-styles/_index.md`](./visual-styles/_index.md) §3 and its capability boundary. Give each direction a localized `name` and 1–2 sentence `note` exposing no catalog IDs.
 - **Installed templates** — Apply [`strategist-template.md`](./strategist-template.md) to installed project-local workspaces only.
 
 ### e. Color Scheme Recommendation
 
-User/brand/template colors are truth. Fill all six Stage-2 roles (`background`, `secondary_bg`, `primary`, `accent`, `secondary_accent`, `body_text`) per direction; derive `secondary_text`, `divider`, and any needed neutral or dark/light polarity text and emphasis tiers (`plan-core.md` §6.1) in §III and lock them; fix the five deck-wide spacing anchors in §V.
+User/brand/template colors are truth. Fill all six Stage-2 roles (`background`, `secondary_bg`, `primary`, `accent`, `secondary_accent`, `body_text`) per direction; derive `secondary_text`, `divider`, and any needed neutral or dark/light polarity text and emphasis tiers (`plan-core.md` §6.1) in §III and lock them; fix the four deck-wide spacing anchors (page margin, block gap, column gutter, body leading) in §V, leaving per-page corner geometry to Executor unless fixed by user/brand/template.
 
 ### f. Icon Usage Confirmation
 
@@ -75,7 +75,7 @@ Apply only the chosen custom behavior and loaded `visual_style_references`. User
 Plan prepared resources during roster authoring per [`plan-core.md`](./plan-core.md) §5 (never carrier mix or native geometry):
 - **Images / illustration families / decorative lettering**: route through [`strategist-image.md`](./strategist-image.md); note optional §VIII `Image pattern` hints and multi-image relationships in §IX `Images`; keep exact lettering strings + separate native title where needed.
 - **Motion**: on any Slide with a visibly continuing unit from the previous page, name it and its previous-page partner in §IX `Motion suggestion` as a Morph candidate (even when Custom Animations is off); suggestions never trigger `customize-animations`.
-- **Charts / Tables**: validate §VII `Page | Family | Template | Usage` rows via `visualization_recall.py validate` (`plan-core.md` §5.2); key every independent chart/table in §IX `Visualization` with a `Native-ready` map (`<key>=yes|no; ...`).
+- **Charts / Tables**: validate §VII `Page | Family | Template | Usage` rows via `visualization_recall.py validate` (`plan-core.md` §5.2). In §IX list all independent chart/table keys in one `Native-ready` sibling bullet (`<key>=yes|no; ...`). Always use a separate line, never merge it onto `Visualization`.
 
 ### h. Image Source Recommendation
 
@@ -85,13 +85,6 @@ Follow [`plan-core.md`](./plan-core.md) §5.1 for sources and visual grounding. 
 
 Use the effective Speaker Notes outcome from `generate-pptx.md` Step 4. When disabled, write only `Generation: disabled` in §X. When enabled, record filename policy, content/source handling, duration, style, and purpose. For final/literal narration, segment the script by scene while drafting §IX and record `preserve verbatim` in §X. Keep narration out of the slide body.
 
-## 2–5. Catalogs, Color, Composition & Flexibility Pointers
-
-- **§2 Mode & Style Catalogs**: [`modes/_index.md`](./modes/_index.md), [`visual-styles/_index.md`](./visual-styles/_index.md) (basis selection follows §d Hard rule).
-- **§3 Color Reference**: [`plan-core.md`](./plan-core.md) §6.1; six confirmed roles in §e.
-- **§4 Composition & Motif**: [`plan-core.md`](./plan-core.md) §4 (References Executor adapts/declines; motif in §III `Theme`).
-- **§5 Template Flexibility**: free-design sketches are starting points, not quotas; active templates follow [`strategist-template.md`](./strategist-template.md).
-
 ## 6. Workflow & Deliverables
 
 ### 6.1 Content Planning Strategy
@@ -100,10 +93,10 @@ Follow locked mode + reading mode (`plan-core.md` §§2–3); record **Reading M
 
 ### 6.2 Planning Artifact Content
 
-1. Base `design_spec.md` (schema marker through §X) on retained final confirmation and sources. Every Slide block carries `Title`, `Core message`, `Audience move`, `Relationships`, `Content` at confirmed depth, optional `Composition` Reference (macro focus/hierarchy rather than repeating fixed left/right box splits across §V, §VIII, and §IX), and applicable `Fact IDs` / `Data class: scenario` / `Mathematical content` / `Hyperlinks` / `Visualization` / `Images` / `Motion suggestion`. Apply `plan-core.md` §4's whole-roster rhythm, cover impact, and closing impact checks in place.
+1. Author `design_spec.md` (schema marker through §X per `design_spec_reference.md`) from retained final confirmation and sources at the confirmed `design_spec_depth`. In free design, omit non-binding pixel widths, corner radii, or repeated column/box templates from §V and §IX while keeping §VIII resource `Dimensions` and any explicit user/template `(binding)` contract. Apply `plan-core.md` §4's whole-roster rhythm, cover impact, and closing impact checks in place.
 2. ⛔ **GATE 1 — active-decision fidelity**: audit `design_spec.md` field by field against retained confirmation (communication contract, `content_divergence`, canvas/reading mode/page count, mode/style/palette/rendering, exact typography stacks & sizes without dropping overrides, icons, permitted image sources + explicit `image_notes` obligations, `template_application`, AI path/generation mode/refine toggle, and three effective production outcomes + provenance). Repair every omission before refinement or lock.
 3. For `refine_spec: true`, use only the explicitly approved Design Spec from [`refine-spec`](../workflows/stages/refine-spec.md).
-4. Read `${SKILL_DIR}/templates/spec_lock_reference.md` and write `spec_lock.md` once from the approved Design Spec + context (grammar & typography projection in `spec_lock_reference.md` §§2–4): `communication` (`audience`, one-sentence `objective`, `core_message`, `consumption_mode`), core `colors`, `typography` role stacks & size anchors, `icons` (`library`, `inventory`, conditional `stroke_width`), `page_rhythm` (`P<NN>: anchor|dense|breathing`), optional `images` and `page_visualizations` (`P<NN>: <chart|table>/<key>`), `pptx_structure` (`flat`, or `structured` + four mapping sections per `strategist-template.md`), and `forbidden` (technical baseline + verbatim user prohibitions tagged `(user)` only — never project `visual_style_behavior` into `forbidden`).
+4. Read `${SKILL_DIR}/templates/spec_lock_reference.md` and write `spec_lock.md` once from the approved Design Spec + context (schema, sections, and typography projection in `spec_lock_reference.md` §§2–4; structured routes add the four mapping sections per [`strategist-template.md`](./strategist-template.md)). Keep `forbidden` to the technical baseline plus verbatim user prohibitions tagged `(user)` only — never project `visual_style_behavior` into `forbidden`.
 5. ⛔ **GATE 2 — lock context fidelity** — Verify every lock anchor against the approved Design Spec. Keep local tints and garnish out of the lock. Executor never projects local choices upstream.
 
 ## 7. Project Boundary & 8. Handoff
