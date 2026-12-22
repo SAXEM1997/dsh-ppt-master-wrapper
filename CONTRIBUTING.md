@@ -24,7 +24,7 @@
 # 1) 全套测试（当前 811 例；CI 等价环境 811/809，2 条 skip 为显式声明）
 node --test tests/*.test.mjs
 
-# 2) 对照已安装 DSH SDK 的契约检查（spec §7.7 六项，warnings 必须为 0；
+# 2) 对照已安装 DSH SDK 的契约检查（spec §7.7 六项 + §7.7⑦ 工具可见范围双代契约，warnings 必须为 0；
 #    以宿主自带树兜底时会因缺 superpowers-dsh 报 1 条跟随策略告警，那是预期值）
 #    profile 依赖树缺 peer（如 @deepseek-ai/dsh-error）时本脚本会报 SDK 导入失败——
 #    那不是仓库回归，改用宿主自带树：--dsh-modules /npm-global/lib/node_modules/@deepseek-ai/dsh/node_modules

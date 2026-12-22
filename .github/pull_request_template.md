@@ -10,8 +10,8 @@ Closes #
 
 ## 验证 / Verification
 
-- [ ] `node --test tests/*.test.mjs` → **720/720**（贴实际输出；CI 等价环境为 720/718，2 条 skip 是显式声明）
-- [ ] `node scripts/check-dsh-compat.mjs` → **OK**（spec §7.7 六项齐，warnings 0）
+- [ ] `node --test tests/*.test.mjs` → **811/809**（贴实际输出；CI 等价环境为 811/809/0/2，2 条 skip 是显式声明）
+- [ ] `node scripts/check-dsh-compat.mjs` → **OK**（spec §7.7 六项 + ⑦齐，warnings 0）
 - [ ] `node scripts/verify-plugin.mjs --upstream <缓存目录>` → **problems 0**
 - [ ] 未触碰 `skills/ppt-master/**`（上游 vendor 树逐字节）
 - [ ] 版本策略已核对：docs-only 不 bump / 包装层修订追加 `-rN` / 上游同步走规则①

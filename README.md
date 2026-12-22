@@ -44,7 +44,7 @@ flowchart TB
     classDef host fill:#8c959f22,stroke:#8c959f,stroke-width:1.5px,rx:6,ry:6
 ```
 
-技能面由 `index.js` 经 `ctx.skills` 注册：vendor 的 `ppt-master` 技能＋两个**内存合成、不落盘**的入口技能——`ppt-master-env`（解释器路由入口）与 `ppt-create-template`（个人母版/模板制作入口，只把请求路由到上游 `workflows/create-template.md`）。DSH 通过 `resourceBase` 注入技能目录绝对路径，由执行 agent 代入上游约定的 `${SKILL_DIR}`——机制等价满足上游 `SKILL.md` 的硬规则。
+技能面由 `index.js` 经 `ctx.skills` 注册：vendor 的 `ppt-master` 技能＋两个**内存合成、不落盘**的入口技能——`ppt-master-env`（解释器路由入口）与 `ppt-create-template`（个人母版/模板制作入口，只把请求路由到上游 `SKILL.md` / `workflows/routing.md` / `workflows/create-template.md`）。DSH 通过 `resourceBase` 注入技能目录绝对路径，由执行 agent 代入上游约定的 `${SKILL_DIR}`——机制等价满足上游 `SKILL.md` 的硬规则。
 
 ## 安装
 
@@ -75,10 +75,11 @@ dsh plugin --profile <name> add link:/path/to/dsh-ppt-master-wrapper
 
 > **npm 版本号提示**：包装层修订版形如 `6.9.0-r1`，在 semver 里属**预发布**（`6.9.0-r1 < 6.9.0`）。npm 侧始终把最新版发到 `latest` 标签，所以 `dsh plugin add dsh-ppt-master-wrapper` 拿到的是最新版；但 `^6.9.0` 这类范围**不会**包含 `6.9.0-r1`，需要锁定时请写全版本号。
 
-> **升级前请备份个人模板**：上游 v6.10.0 起，通过 Create Template 注册的个人模板落在
+> **升级前请备份个人模板（仅当外置未生效时）**：上游 v6.10.0 起，通过 Create Template 注册的个人模板落在
 > `skills/ppt-master/templates/local/`（上游自家 `.gitignore` 该路径，属运行时数据而非发布内容）。
-> 它位于插件包内，`dsh plugin add` 升级会随包替换——升级前请把该目录复制到包外。
-> 本仓库的 `sync-upstream.mjs` 只保证**仓库内**同步时保留它，管不到包管理器覆盖插件目录；
+> 自 v6.10.1-r1 起本插件默认把它外置到 `templates.localPath`（见下文「个人母版库」），升级不丢；
+> 仅当该目录仍是包内**非空真目录**（从 ≤v6.10.0 直升，或状态为 `disabled` / `degraded`）时，
+> 升级前请把它复制到包外。本仓库的 `sync-upstream.mjs` 只保证**仓库内**同步时保留它；
 > 发布侧另有 `prepack` 哨兵（`scripts/check-pack.mjs`）确保用户模板不会被带进包体。
 
 ### 首次使用
@@ -186,13 +187,13 @@ GUI 侧边栏 **插件页 → 已安装 → `dsh-ppt-master-wrapper`** → 包�
 
 **其他**：插件装载失败并连带技能面消失，通常是 `@deepseek-ai/schemastery` 解析失败——装好的插件靠**裸导入**从 profile 的 `node_modules` 取它（与官方插件同一条路径），故先确认 profile 里确实提升了该包；`DSH_NODE_MODULES` / `DSH_PROFILE_DIR` / `DSH_HOME` 只是 `link:` 开发形态的兜底，宿主进程里通常为空，不要指望它们（详见 [AGENTS.md](AGENTS.md) §3）。**入口技能缺失**：宿主拒绝不带 `resourceBase` 的合成候选时仅入口技能缺席，vendor 技能与工具不受影响。
 
-**Windows 沙箱宿主：预览服务的 `--daemon` 不可用（已知上游问题）**：这类宿主把命令放进不允许进程 breakaway 的 Job Object（含 DSH），`confirm_ui` / `svg_editor` / `spec_review` 的 `--daemon` 会先打印 `pid=…`、随后与启动命令一起被回收（锁文件残留，`--wait-only` 会再起一个）。临时做法是在**宿主后台任务**里跑前台服务（不加 `--daemon`，`--timeout 0` 保持存活）：
+**Windows 沙箱宿主：预览服务的 `--daemon` 可能被回收（上游 #357 已关闭）**：这类宿主把命令放进不允许进程 breakaway 的 Job Object（含 DSH），`confirm_ui` / `svg_editor` / `spec_review` 的 `--daemon` 会先打印 `pid=…`、随后与启动命令一起被回收（锁文件残留，`--wait-only` 会再起一个）。临时做法是在**宿主后台任务**里跑前台服务（不加 `--daemon`，`--timeout 0` 保持存活）：
 
 ```bash
 python <skill>/scripts/confirm_ui/server.py <project> --timeout 0
 ```
 
-页面与 `--wait-only` / `--shutdown` 照常工作。上游跟踪 [hugohe3/ppt-master#357](https://github.com/hugohe3/ppt-master/issues/357)；vendor 树逐字节，本仓库不能就地修。
+页面与 `--wait-only` / `--shutdown` 照常工作。上游 [#357](https://github.com/hugohe3/ppt-master/issues/357) 已于 2026-11-20 关闭，v6.10.1 起 `--daemon` 在 breakaway 被拒（`ERROR_ACCESS_DENIED`）时降级重试并打印警告、建议改用宿主后台任务前台托管；禁止 breakaway 的 Job Object 宿主上仍可能被回收，vendor 树逐字节，本仓库不能就地修。
 
 ## 同步上游更新
 
@@ -255,7 +256,7 @@ node scripts/verify-plugin.mjs --upstream .upstream/refs/tags/<ref>@<sha>   # �
 | `v7.2.0` | 上游同步（规则①）：vendor v7.2.0 逐字节（`refs/tags/v7.2.0@5d146fca59fa812de134feaf4e3d8c60a4b9c0f1`），`lib/client.js` 两常量与 `package.json.version` 联动为 `7.2.0`。结构变化 **1 项**经人工确认：`scripts/` 一级条目新增 `formula_functions.py` / `svg_write_guard.py` / `svg_xml.py`（分别被 3/4/9 个非测试模块导入，纯标准库）；skills 面 55 个文件变化（48 改 + 7 增，0 删，`+4624/−781`），新增另含 `pptx_to_svg/preset_shorthand.py`、`svg_finalize/icon_contract.py` 与 2 个上游测试，vendor 13126 files。`requirements.txt` **逐字未变** ⇒ `DIST_TO_IMPORT` 19/19 仍成立、本机 venv 无需重建；新引入的 import 全是标准库（`fcntl` / `msvcrt` / `secrets` / `struct` / `xml.parsers.expat`），Python 下限仍 3.10。`SKILL.md` 只改 `metadata.version`，第 2 步的 guard 命令未动；`attribution_guard.py` 与 `templates/local/` 约定均未变。上游要点：内联 `data-pptx-preset` 简写与 `preset_shape_svg.py expand` 幂等展开、Live Preview 并发硬化（`source_digest` 409、跨进程文件锁、symlink/junction 守卫）、质量闸门拒绝未展开简写、Strategist/Executor 规划与工艺调整、`svg_quality_checker` 的 `[CARRIERS]` 回执、OMML 未知函数名按运算符输出（#376）、`image_gen` 接受 UTF-8 BOM manifest。测试仍 810/808（CI 等价 810/808/0/2） |
 | `v7.3.0` | 上游同步（规则①）：vendor v7.3.0 逐字节（`refs/tags/v7.3.0@d0e59595730b7b8897734c86659694530b3d56bd`），`lib/client.js` 两常量与 `package.json.version` 联动为 `7.3.0`。结构变化 **1 项**经人工确认：`scripts/` 一级条目新增 `data_visual_svg.py` / `diagram_fragment_svg.py` / `diagram_layout/` / `geo_data/` / `geo_map.py` / `recall_matching.py` / `visualization_layout/` / `visualization_matching.py`；skills 面 +80 / −15 / 改 111（净 +65，`+24838/−6723`），删除 15 个静态图表/表格 SVG 模板（被参数化生成器取代），vendor 13191 files。`requirements.txt` **逐字未变** ⇒ `DIST_TO_IMPORT` 19/19 仍成立、本机 venv 无需重建；新引入第三方 import 仅 `matplotlib`（`geo_map.py` PNG 输出的惰性导入，上游未写入 requirements），Python 下限仍 3.10。`SKILL.md` 只改 `metadata.version`，第 2 步的 guard 命令未动；`attribution_guard.py` 与 `templates/local/` 约定均未变。上游要点：`diagram_fragment_svg.py` 原生结构信息图引擎（39 布局、11 结构家族）、`data_visual_svg.py` 参数化图表/表格与声明式 `expand`、双语语义召回、东亚字体与 `hmtx` 度量精度、`geo_map.py` 离线世界地图、DashScope 新模型与国际端点、OOXML 硬化。测试仍 810/808（CI 等价 810/808/0/2） |
 | `v7.4.0` | 上游同步（规则①）：vendor v7.4.0 逐字节（`refs/tags/v7.4.0@54e7cf09fe9ce31d82360ab84c9e54a20865c460`），`lib/client.js` 两常量与 `package.json.version` 联动为 `7.4.0`。结构变化 **1 项**经人工确认：`scripts/` 一级条目新增 `contact_sheet.py` / `fragment_batch.py` / `geo_map_sources.py` / `mermaid_to_svg.py` / `pptx_delivery/` / `pptx_preview.py` / `public_http.py` / `svg_components.py` / `svg_draft.py`；skills 面 +34 文件 / −0 / 改 185（`+18582/−3736`），vendor 13225 files。`requirements.txt` 仅注释行变更（PyMuPDF 说明补 `pptx_delivery_check.py --pdf`），19 发行版逐字不变 ⇒ `DIST_TO_IMPORT` 19/19 仍成立、本机 venv 无需重建；新第三方 import 全部可选（`cairosvg` / `playwright`，上游未写入 requirements），`pymupdf`/`fitz` 已在清单，Python 下限仍 3.10。`SKILL.md` **正文再次重写**（删路线表、压缩能力清单、新增第 6 条 Tool contracts & references），仅第 2 步的 guard 命令未变；`attribution_guard.py` 与 `templates/local/` 约定均未变。上游要点：`svg_draft.py` 程序化矢量草稿与布尔运算、`mermaid_to_svg.py` 纯 Python Mermaid 编译器、`geo_map.py` 行政区划地图、`pptx_preview.py`/`contact_sheet.py` 隔离预览、`pptx_delivery_check.py` 交付校验强化、`public_http.py` 抓取加固。测试仍 810/808（CI 等价 810/808/0/2） |
-| `v8.0.0` | 上游同步（规则①）：vendor v8.0.0 逐字节（`refs/tags/v8.0.0@d643acb3e500deafd46ad53f05a6b540fc96c725`，轻量 tag 直指 commit），`lib/client.js` 两常量与 `package.json.version` 联动为 `8.0.0`。结构变化 **2 项**经人工确认：`scripts/` 一级条目新增 `delivery_artifacts.py` / `svg_slide.py` / `typography_summary.py`；`references/` 一级删除 `ai-image-comparison`（55 文件）与 `image-palettes`（15 文件）。另有嵌套删除 `scripts/confirm_ui/static/style_previews/`（18 文件）。skills 面 +26 文件 / −88 文件 / 改 166（`+20569/−11886`），vendor 13163 files。`requirements.txt` **逐字未变** ⇒ `DIST_TO_IMPORT` 19/19 仍成立、本机 venv 无需重建；新引入第三方 import 仅 `numpy`（已在清单），Python 下限仍 3.10。`SKILL.md` 改 7 行（版本号、Quick Mode / Guided Mode 措辞、形状清单加 `svg_slide.py`、mode 表删 `generation_mode`、Serial execution 措辞、新增第 7 条 Source authority），第 2 步 guard 命令未变；`attribution_guard.py` 与 `templates/local/` 约定均未变。上游要点：Quick Mode 成默认单遍流（取消独立规划产物）、Guided Mode 重构为约束优先（未指定默认 Unrestricted，Confirm UI 重设计，`generation_mode` 退役）、`svg_slide.py` 紧凑 Python 幻灯片合成与自动派生 `theme1.xml`、`project_manager.py quick-verify` 一键校验、`svg_to_pptx.py --draft`/`--publish-draft` 两阶段交付、`inspect-reference` 一次性参考 PPTX 工作流、自动图片 staging、`prompt_audit` 扩展与 88 个画廊/预览资产退役。测试仍 811/809（CI 等价 811/809/0/2） |
+| `v8.0.0` | 上游同步（规则①）：vendor v8.0.0 逐字节（`refs/tags/v8.0.0@d643acb3e500deafd46ad53f05a6b540fc96c725`，轻量 tag 直指 commit），`lib/client.js` 两常量与 `package.json.version` 联动为 `8.0.0`。结构变化 **2 项**经人工确认：`scripts/` 一级条目新增 `delivery_artifacts.py` / `svg_slide.py` / `typography_summary.py`；`references/` 一级删除 `ai-image-comparison`（55 文件）与 `image-palettes`（15 文件）。另有嵌套删除 `scripts/confirm_ui/static/style_previews/`（18 文件）。skills 面 +26 文件 / −88 文件 / 改 166（`+20569/−11886`），vendor 13163 files。`requirements.txt` **逐字未变** ⇒ `DIST_TO_IMPORT` 19/19 仍成立、本机 venv 无需重建；无新增第三方 import 或依赖（新增 import 的 `numpy` / `PIL` / `pptx` / `pathops` 均已在清单），Python 下限仍 3.10。`SKILL.md` 改 6 行（+6/−5：版本号、Quick Mode / Guided Mode 措辞、形状清单加 `svg_slide.py` 与 presets 表述、mode 表删 `generation_mode`、Serial execution 措辞、新增第 7 条 Source authority），第 2 步 guard 命令未变；`attribution_guard.py` 与 `templates/local/` 约定均未变。上游要点：Quick Mode 成默认单遍流（取消独立规划产物）、Guided Mode 重构为约束优先（未指定默认 Unrestricted，Confirm UI 重设计，`generation_mode` 退役）、`svg_slide.py` 紧凑 Python 幻灯片合成与自动派生 `theme1.xml`、`project_manager.py quick-verify` 一键校验、`svg_to_pptx.py --draft`/`--publish-draft` 两阶段交付、`inspect-reference` 一次性参考 PPTX 工作流、自动图片 staging、`prompt_audit` 扩展与 vendor 树内 88 个画廊/预览资产退役（上游仓库共 106 个，另 18 个在 `docs/assets/` 未 vendor）。测试仍 811/809（CI 等价 811/809/0/2） |
 
 > 版本规则：`base` 镜像上游 release，包装层修订追加 `-rN`。本表只保留**最近 5 个 tag**（按发布顺序），完整历史见 [AGENTS.md](AGENTS.md) §5 与本仓库 Releases。
 

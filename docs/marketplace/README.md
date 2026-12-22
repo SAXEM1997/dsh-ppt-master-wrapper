@@ -39,7 +39,7 @@ gh pr create --repo awesome-dsh-plugin/awesome-dsh-plugin --fill
 |---|---|---|
 | `package.json` 声明 `dsh.bundle`（**只声明 `dsh.client` 会被拒**） | ✅ | `dsh.bundle.patch = ./cordis.patch.yml`；`tests/skeleton.test.mjs` 断言 |
 | 仓库根有 `cordis.patch.yml`，且为 `insert:` 形 | ✅ | 根目录文件；`scripts/check-dsh-compat.mjs` §7.7③ 静态断言 |
-| 真实可用的代码（非占位 / 纯 README） | ✅ | `index.js` / `lib/` / `scripts/` / `tests/`（570+ 用例） |
+| 真实可用的代码（非占位 / 纯 README） | ✅ | `index.js` / `lib/` / `scripts/` / `tests/`（811 用例） |
 | 仓库创建满 **1 天**（CI 自动检查） | ⏳ | 本仓库 GitHub 端创建于 2026-10-16 ⇒ **2026-10-17 起**投递可通过 |
 | 添加 `dsh-plugin` topic | ✅ | 已通过 GitHub API 设置 |
 | 描述属实、无营销词 | ✅ | 逐句对应见 `awesome-dsh-plugin.yml` 顶部自检注释 |
