@@ -101,15 +101,13 @@ npm view @deepseek-ai/dsh@<版本> dependencies --json | grep loader
 
 ## 5. Release 说明的写法
 
-**结构固定四段：`## 总结` + `## 变更`，`---`，`## Summary` + `## Changes`**（先中文后英文）。第 3 项不新增标题，并入前两段：
+**结构固定四段：`## 总结` + `## 变更`，`---`，`## Summary` + `## Changes`**（先中文后英文）。
 
 1. **总结段**：一段话，用**专业、严谨**的口吻说清「改了什么、影响谁、要不要升」。陈述事实
    与范围，不用感叹句、不用营销词、不承诺未验证的效果。读者只看这一段就该能决定要不要升。
 2. **变更项列表**：**每项对应一个 PR**，一行一条。一个 PR 内含多处技术改动也只占一行；
    机制细节、根因、实测数据归 PR 与 issue，不进 release body。
 3. **必要时的边界说明**：覆盖边界、已知限制、需要人工处理的事，一到两句，同样平实陈述。
-
-模板：
 
 说明文件放 `docs/releases/v<version>.md`，随 release PR 提交；`release.yml` 用它作 GitHub
 Release 正文，文件缺失或为空会让发布在门禁阶段失败。模板：
@@ -151,7 +149,7 @@ release body——那属于 PR 描述和 AGENTS，release 页面只服务「要�
 ## 6. npm 发布：tag 触发，token 直发（2FA stage 为兜底）
 
 GitHub Release 与 npm 是两条独立渠道：Release 回答「要不要升级」，npm 让**插件市场**能解析
-版本、比对更新并一键安装。从下一个发布起（首个带 `docs/releases/` 的版本），两者都由同一个 tag 推送完成；`v6.10.0-r1` 及其之前仍是 stage + 2FA 手工路径。
+版本、比对更新并一键安装。自 `v6.10.0-r2` 起（首个带 `docs/releases/` 的版本），两者都由同一个 tag 推送完成；`v6.10.0-r1` 及其之前仍是 stage + 2FA 手工路径。
 
 ### 为什么上传在 CI 而不在本机
 
@@ -230,4 +228,4 @@ npm i ./dsh-ppt-master-wrapper-<ver>.tgz   # 干净目录装一次；import 入�
 ```
 
 `files` 白名单已含 `skills`/`scripts`/`lib`/`cordis.patch.yml`/`static` 与双语 README；
-`tests/` 与 `docs/` 不进包。tarball 约 17–18 MB（vendor 压缩后），远低于 registry 上限。
+`tests/` 与 `docs/` 不进包。tarball 约 16 MB（v8.0.0 实测，vendor 压缩后；随上游增长），远低于 registry 上限。
