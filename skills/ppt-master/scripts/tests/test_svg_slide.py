@@ -25,6 +25,7 @@ import unittest
 import zipfile
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+from unittest.mock import patch
 from xml.etree import ElementTree as ET
 
 from PIL import Image
@@ -33,11 +34,15 @@ _SCRIPTS_DIR = Path(__file__).resolve().parents[1]
 if str(_SCRIPTS_DIR) not in sys.path:
     sys.path.insert(0, str(_SCRIPTS_DIR))
 
+from diagram_layout.colors import _luminance  # noqa: E402
 from pptx_to_svg.preset_authoring import validate_authored_preset_tree  # noqa: E402
 from svg_draft import Draft  # noqa: E402
 from svg_quality.checker import SVGQualityChecker  # noqa: E402
 from svg_slide import Grid, Rect, Slide  # noqa: E402
+from svg_to_pptx.animation_config import build_scaffold  # noqa: E402
 from svg_to_pptx.drawingml.converter import convert_svg_to_slide_shapes  # noqa: E402
+from svg_to_pptx.semantic_markers import STRUCTURAL_ROLES  # noqa: E402
+from svg_write_guard import SvgWriteConflict, guarded_svg_batch, guarded_svg_replace  # noqa: E402
 from text_measure import measure_text, wrap_text  # noqa: E402
 
 
@@ -345,7 +350,7 @@ class PageTests(unittest.TestCase):
         root = ET.fromstring(self.slide.render())
         self.assertEqual(root.tag, "{http://www.w3.org/2000/svg}svg")
         self.assertEqual(root.attrib, {"lang": "zh-CN", "viewBox": "0 0 1280 720",
-                                      "font-family": "Microsoft YaHei, Segoe UI, sans-serif",
+                                      "font-family": "Arial, Microsoft YaHei",
                                       "data-pptx-page-role": "content"})
         self.assertEqual(root[0].attrib, {"width": "1280", "height": "720", "fill": "#FFFFFF"})
         for role in ("cover", "section", "toc", "closing"):
@@ -374,6 +379,93 @@ class PageTests(unittest.TestCase):
         self.assertEqual(root[1].get("data-pptx-bounds"), "8 10 320 80")
         self.assertEqual(root[2].get("data-pptx-bounds"), "10 120 400 50")
         self.assertEqual(self.slide.render(), self.page.read_text(encoding="utf-8"))
+
+    def test_structural_roles_exclude_groups_from_automatic_animation(self) -> None:
+        for role in ("", "content", "HEADER", " footer ", 1, []):
+            with self.subTest(role=role), self.assertRaisesRegex(ValueError, "role"):
+                self.slide.group("analysis", role=role)
+        self.slide.group("analysis", role=None).text(60, 80, 200, "Results")
+        roles = sorted(STRUCTURAL_ROLES)
+        for index, role in enumerate(roles):
+            self.slide.group(f"unit-{index}", role=role).circle(100 + 50 * index, 200, 10, fill="#228844")
+        self.slide.save(self.page)
+        root = ET.parse(self.page).getroot()
+        self.assertNotIn("data-pptx-role", root[1].attrib)
+        self.assertEqual([node.get("data-pptx-role") for node in root[2:]], roles)
+        plan = build_scaffold(self.project, auto_plan=True)
+        self.assertEqual(list(plan["slides"]["01"]["groups"]), ["analysis"])
+        for overrides, expected in (((), ["analysis"]), (("unit-2",), ["analysis", "unit-2"])):
+            _, _, _, targets, *_ = convert_svg_to_slide_shapes(
+                self.page, resource_root=self.project, animation_group_overrides=frozenset(overrides),
+            )
+            self.assertEqual([key for _, key in targets], expected)
+
+    def test_nested_subgroups_share_root_bounds_and_preserve_native_names(self) -> None:
+        with self.slide.group("comparison") as group:
+            with group.subgroup("sample") as sample:
+                sample.circle(90, 160, 20, fill="#228844")
+                sample.rect(130, 100, 100, 80, fill="#448822")
+            with group.subgroup("details") as details:
+                details.subgroup("point").circle(400, 300, 30, fill="#114477")
+        self.assertEqual(self.slide._groups, [group])
+        self.slide.save(self.page)
+        root = ET.parse(self.page).getroot().find("./{*}g")
+        self.assertEqual(root.get("data-pptx-bounds"), "70 100 360 230")
+        self.assertEqual([node.get("id") for node in root.findall(".//{*}g")], ["sample", "details", "point"])
+        forbidden = {"data-pptx-bounds", "data-pptx-role", "data-pptx-morph-staging",
+                     "href", "transform", "opacity", "filter"}
+        for node in root.findall(".//{*}g"):
+            self.assertFalse(forbidden.intersection(node.attrib))
+        point = root.find("./{*}g[@id='details']/{*}g[@id='point']/{*}circle")
+        self.assertEqual((point.get("cx"), point.get("cy")), ("400", "300"))
+        slide = self.check_written_page()
+        native = slide.find(".//{*}spTree/{*}grpSp")
+        names = [g.find("{*}nvGrpSpPr/{*}cNvPr").get("name") for g in native.iterfind(".//{*}grpSp")]
+        self.assertEqual(names, ["sample", "details", "point"])
+        self.assertIsNotNone(native.find("./{*}grpSp/{*}grpSp/{*}sp"))
+        self.assertEqual(list(build_scaffold(self.project, auto_plan=True)["slides"]["01"]["groups"]),
+                         ["comparison"])
+
+    def test_subgroup_ids_and_empty_groups(self) -> None:
+        group = self.slide.group("unit")
+        self.slide.drop_shadow("shade")
+        group.subgroup("part").rect(80, 120, 120, 60, fill="#113355")
+        for key in ("unit", "part", "shade", "bad id"):
+            with self.subTest(key=key), self.assertRaises(ValueError):
+                group.subgroup(key)
+        with self.assertRaisesRegex(ValueError, "Duplicate"):
+            self.slide.group("part")
+        with self.assertRaisesRegex(ValueError, "Duplicate"):
+            self.slide.rule(20, 30, 40, 30, id="part")
+        with self.assertRaisesRegex(ValueError, "Empty group 'blank'"):
+            with group.subgroup("blank"):
+                pass
+        with self.assertRaisesRegex(ValueError, "Empty group 'blank'"):
+            self.slide.render()
+
+    def test_subgroup_inherits_root_limits_links_and_native_preview(self) -> None:
+        link = self.slide.group("source", bounds=(40, 600, 300, 60), role="footer", href="https://example.com")
+        child = link.subgroup("credit").subgroup("publisher")
+        with self.assertRaisesRegex(ValueError, "href"):
+            child.text(50, 610, 260, spans=[("Read", {"href": "#slide-1"})])
+        with self.assertRaisesRegex(ValueError, "bounds"):
+            child.text(50, 550, 260, "Outside")
+        child.text(50, 610, 260, "Read the report")
+        staged = self.slide.group("next", morph_staging=True, role="decoration")
+        staged.subgroup("preview").text(1300, 120, 200, "Next")
+        self.slide.save(self.page)
+        root = ET.parse(self.page).getroot()
+        source = root.find("./{*}a[@href='https://example.com']/{*}g[@id='source']")
+        self.assertEqual(source.get("data-pptx-role"), "footer")
+        self.assertEqual(source.get("data-pptx-bounds"), "40 600 300 60")
+        self.assertEqual(root[-1].get("data-pptx-morph-staging"), "true")
+        self.assertNotIn("data-pptx-morph-staging", root[-1][0].attrib)
+        self.assertIsNotNone(self.check_written_page().find(".//{*}cNvPr/{*}hlinkClick"))
+        table = {"schema": "ppt-master.semantic-table.v2", "rows": [["Value"]]}
+        preview = self.slide.native_object("table", table).subgroup("cell")
+        for fields in ({"formula": "v"}, {"href": "https://example.com"}):
+            with self.subTest(fields=fields), self.assertRaisesRegex(ValueError, "Native object"):
+                preview.text(30, 30, 200, spans=[("Value", fields)])
 
     def test_morph_and_clamped_visual_bounds(self) -> None:
         self.slide.group("edge").rect(-10, -10, 1300, 100, fill="#11AABB")
@@ -411,6 +503,143 @@ class PageTests(unittest.TestCase):
         self.assertEqual(root[2][0][0].get("dy"), "40")
         self.assertIn("—", self.slide.render())
 
+    def test_measure_text_matches_wrapped_lines_and_bottom_without_drawing(self) -> None:
+        cases = [
+            ("One two three four five six", 100, {}, 30.0),
+            ("年报摘要 · China & Asia — 2026 市场调研与展望", 174,
+             {"font": "Microsoft YaHei", "letter_spacing": 0.2, "weight": "bold", "style": "italic"}, 30.0),
+            ("First\nSecond", 300, {"size": 30}, 37.5),
+            ("\nFirst\n\nSecond\n \n", 300, {"size": 19.5, "leading": 1.61}, 19.5 * 1.61),
+        ]
+        y = 31.7
+        for index, (content, width, options, expected_dy) in enumerate(cases):
+            with self.subTest(content=content):
+                before = self.slide.render()
+                metrics = self.slide.measure_text(content, width, **options)
+                self.assertEqual(self.slide.render(), before)
+                group = self.slide.group(f"copy-{index}")
+                bottom = group.text(50, y, width, content, **options)
+                self.assertEqual(y + metrics["height"], bottom)
+                self.assertEqual(set(metrics), {"width", "height", "lines", "ascent", "descent", "dy"})
+                self.assertEqual(metrics["dy"], expected_dy)
+                self.assertGreater(metrics["lines"], 1)
+                self.assertGreater(metrics["width"], 0)
+                self.assertLessEqual(metrics["width"], width)
+                text = ET.fromstring(self.slide.render())[-1][0]
+                self.assertAlmostEqual(float(text.get("y")), y + metrics["ascent"], delta=0.01)
+                advance = sum(float(row.get("dy")) for row in text)
+                self.assertAlmostEqual(advance, (metrics["lines"] - 1) * metrics["dy"], delta=0.01)
+        self.assertEqual(self.slide.measure_text("\nFirst\n\nSecond\n \n", 300), {
+            "width": measure_text("Second", size=20, family=self.slide.font),
+            "height": 114.0, "lines": 4, "ascent": 17.0, "descent": 7.0, "dy": 30.0,
+        })
+
+    def test_measure_styled_spans_expand_leading_and_match_bottom(self) -> None:
+        spans = [
+            ("H", {"size": 34}), ("2", {"sub": True}), ("O\nE = mc", {}),
+            ("2", {"sup": True}), (" and ", {}), ("a/b", {"formula": r"\frac{a}{b}"}),
+        ]
+        metrics = self.slide.measure_text(width=240, leading=1.0, spans=spans)
+        content = "".join(value for value, _ in spans)
+        self.assertEqual(metrics, self.slide.measure_text(content, 240, leading=1.0, spans=spans))
+        self.assertEqual(metrics["lines"], 2)
+        self.assertGreater(metrics["dy"], 20)
+        self.assertEqual(metrics["dy"], metrics["ascent"] + metrics["descent"])
+        bottom = self.slide.group("formula").text(50, 31.7, 240, leading=1.0, spans=spans)
+        self.assertEqual(31.7 + metrics["height"], bottom)
+
+    def test_container_rejects_wrapped_copy_before_expanding_group_bounds(self) -> None:
+        group = self.slide.group("insight")
+        card = Rect(786, 516, 430, 68)
+        group.rect(*card, fill="#EAF2F1")
+        content = "全球数据中心用电 +17%；以 AI 为主的数据中心 +50%。"
+        options = dict(size=15.2, font="Microsoft YaHei")
+        metrics = self.slide.measure_text(content, 398, **options)
+        before = self.slide.render()
+        with self.assertRaises(ValueError) as caught:
+            group.text(802, 548, 398, content, container=card, **options)
+        for detail in ("'insight'", "2 lines", "required height 41.04px", "available 36.00px",
+                       "bottom overflow 5.04px", "increase container height", "move text upward", "reflow"):
+            self.assertIn(detail, str(caught.exception))
+        self.assertEqual(before, self.slide.render())
+        y = card.bottom - metrics["height"]
+        bottom = group.text(802, y, 398, content, container=card.inset(16, 0), **options)
+        self.assertAlmostEqual(bottom, card.bottom)
+        self.assertEqual(self.check_page()[1].get("data-pptx-bounds"), "786 516 430 68")
+
+    def test_container_uses_anchored_rotated_frame_and_keeps_group_limit(self) -> None:
+        group = self.slide.group("label", bounds=(100, 100, 300, 80))
+        width = self.slide.measure_text("Label", 250)["width"]
+        card = (120, 120, width, 24)
+        group.text(120 + width / 2, 120, 250, "Label", align="middle", container=card)
+        for x, y, align, side in (
+            (125, 120, "start", "right"), (115 + width, 120, "end", "left"),
+            (120 + width / 2, 115, "middle", "top"),
+        ):
+            with self.subTest(side=side), self.assertRaises(ValueError) as caught:
+                group.text(x, y, 250, "Label", align=align, container=card)
+            message = str(caught.exception)
+            self.assertIn(f"{side} overflow 5.00px", message)
+            if side != "top":
+                self.assertIn(f"required width {width:.2f}px, available {width - 5:.2f}px", message)
+                self.assertIn("widen the container", message)
+        with self.assertRaisesRegex(ValueError, "top overflow .*bottom overflow"):
+            group.text(120, 120, 250, "Label", rotate=90, container=card)
+        with self.assertRaisesRegex(ValueError, "group or canvas"):
+            group.text(70, 120, 250, "Label", container=(60, 90, 260, 120))
+        self.assertEqual(len(self.check_page()[1]), 1)
+
+    def test_container_tolerates_only_roundoff_at_its_edges(self) -> None:
+        group = self.slide.group("roundoff")
+        card = Rect(20, 100, 250, 24)
+        group.text(20 - 1e-6, 100 + 5e-7, 250, "OK", container=card)
+        with self.assertRaisesRegex(ValueError, "bottom overflow 0.000002px"):
+            group.text(100, 100 + 2e-6, 250, "OK", container=card)
+
+    def test_unbreakable_token_checks_raw_run_width_in_measure_and_draw(self) -> None:
+        token = "AAAABBBBCCCCDDDD"
+        group = self.slide.group("token")
+        for options in (dict(size=18, font="Microsoft YaHei"),
+                        dict(size=12, font="Microsoft YaHei", spans=[
+                            ("OK ", {}), ("AAAABBBB", {"size": 18}), ("CCCCDDDD", {"size": 18}),
+                        ])):
+            with self.subTest(options=options):
+                with self.assertRaises(ValueError) as measured:
+                    self.slide.measure_text("OK " + token, 60, **options)
+                with self.assertRaises(ValueError) as drawn:
+                    group.text(108, 104, 60, "OK " + token, **options)
+                self.assertEqual(str(drawn.exception), str(measured.exception))
+                for detail in ("Unbreakable token", token, "198.84px", "60.00px", "138.84px", "Widen"):
+                    self.assertIn(detail, str(drawn.exception))
+        with self.assertRaisesRegex(ValueError, "inline formula"):
+            group.text(108, 104, 10, spans=[("a/b", {"formula": r"\frac{a}{b}"})])
+
+    def test_unbreakable_width_tolerance_excludes_headroom(self) -> None:
+        group = self.slide.group("headroom")
+        for text in ("A", "wide"):
+            raw = measure_text(text, size=20, family=self.slide.font, include_headroom=False)
+            threshold = min(raw - 1, raw / 1.05)
+            for width in (raw, threshold + 0.01):
+                with self.subTest(text=text, width=width):
+                    metrics = self.slide.measure_text(text, width)
+                    self.assertGreater(metrics["width"], width)
+                    self.assertEqual(group.text(100, 100, width, text), 100 + metrics["height"])
+            with self.assertRaisesRegex(ValueError, "Unbreakable"):
+                self.slide.measure_text(text, threshold - 0.01)
+
+    def test_measure_and_draw_reject_the_same_invalid_text(self) -> None:
+        group = self.slide.group("copy")
+        for options in (
+            {"spans": [("other", {})]}, {"spans": [("A", {"sub": True, "sup": True})]},
+            {"spans": [("A", {"formula": ""})]}, {"font": " "}, {"weight": "invalid"}, {"leading": 0},
+        ):
+            with self.subTest(options=options):
+                with self.assertRaises(ValueError) as measured:
+                    self.slide.measure_text("A", 100, **options)
+                with self.assertRaises(ValueError) as drawn:
+                    group.text(50, 50, 100, "A", **options)
+                self.assertEqual(str(measured.exception), str(drawn.exception))
+
     def test_inline_runs_across_wrapped_lines_and_blank_paragraph(self) -> None:
         spans = [("第一章 ", {}), ("Research & 发展方向与数据来源", {"color": "#ff3322", "weight": "bold"}),
                  ("\n\nEnglish  notes", {"font-style": "italic"})]
@@ -432,6 +661,95 @@ class PageTests(unittest.TestCase):
             g.text(10, 20, 120, "A", spans=[("B", {})])
         with self.assertRaises(ValueError):
             g.text(10, 20, 120, "A", spans=[("A", {"x": 10})])
+
+    def test_inline_fonts_change_wrapping_and_export_each_run(self) -> None:
+        family = "Consolas, monospace"
+        content = "Test iiiiii iiiiii"
+        spans = [("Test ", {}), ("iiiiii iiiiii", {"font": f"  {family} "})]
+        plain = self.slide.measure_text(content, 175)
+        self.assertEqual(plain["lines"], 1)
+        wide = self.slide.measure_text(width=480, spans=spans)
+        self.assertGreater(wide["width"], plain["width"])
+        self.assertLess(wide["width"], self.slide.measure_text(content, 480, font=family)["width"])
+        metrics = self.slide.measure_text(width=175, spans=spans)
+        self.assertEqual(metrics["lines"], 2)
+        alias = [("Test ", {}), ("iiiiii iiiiii", {"font-family": family})]
+        self.assertEqual(self.slide.measure_text(width=175, spans=alias), metrics)
+        bottom = self.slide.group("copy").text(50, 100, 175, spans=spans)
+        self.assertEqual(bottom, 100 + metrics["height"])
+        self.slide.save(self.page)
+        group = ET.parse(self.page).getroot().find("./{*}g")
+        self.assertAlmostEqual(float(group.get("data-pptx-bounds").split()[2]), metrics["width"], delta=0.01)
+        self.assertEqual(["".join(row.itertext()) for row in group[0]], ["Test iiiiii", "iiiiii"])
+        runs = group.findall(".//{*}tspan[@font-family]")
+        self.assertEqual([r.get("font-family") for r in runs], [family, family])
+        slide = self.check_written_page()
+        fonts = [r.get("typeface") for r in slide.findall(".//{*}r/{*}rPr/{*}latin")]
+        self.assertEqual(fonts, ["Arial", "Consolas", "Consolas"])
+
+    def test_inline_gradients_and_fonts_combine_with_run_styles(self) -> None:
+        stops = [(0, "#110099"), (1, "#990011")]
+        linear = self.slide.linear_gradient(stops)
+        radial = self.slide.radial_gradient(stops)
+        spans = [
+            ("Area", {"font": "Consolas", "fill": linear}),
+            ("2", {"font": "Georgia", "sup": True}),
+            ("Code", {"font-family": "Georgia", "fill": radial, "href": "https://example.com",
+                      "size": 26, "italic": True, "weight": "bold", "letter_spacing": 1,
+                      "underline": True, "strike": True}),
+            ("n", {"font": "Calibri", "sub": True}),
+            ("Series", {"dx": 5, "font": "Calibri", "fill": "#1133ee"}),
+        ]
+        metrics = self.slide.measure_text(width=600, spans=spans)
+        bottom = self.slide.group("summary").text(60, 80, 600, spans=spans)
+        self.assertEqual(bottom, 80 + metrics["height"])
+        self.slide.save(self.page)
+        slide = self.check_written_page()
+        runs = {r.findtext("{*}t"): r.find("{*}rPr") for r in slide.findall(".//{*}r")}
+        for name, kind in (("Area", "lin"), ("Code", "path")):
+            gradient = runs[name].find("{*}gradFill")
+            self.assertIsNotNone(gradient.find(f"{{*}}{kind}"))
+            colors = gradient.findall("{*}gsLst/{*}gs/{*}srgbClr")
+            self.assertEqual([n.get("val") for n in colors], ["110099", "990011"])
+        code = runs["Code"]
+        self.assertEqual(code.find("{*}latin").get("typeface"), "Georgia")
+        self.assertIsNotNone(code.find("{*}hlinkClick"))
+        self.assertEqual([code.get(k) for k in ("sz", "b", "i", "spc", "u", "strike")],
+                         ["1950", "1", "1", "75", "sng", "sngStrike"])
+        self.assertEqual((runs["2"].get("baseline"), runs["n"].get("baseline")), ("30000", "-25000"))
+        self.assertEqual(runs["Series"].find("{*}solidFill/{*}srgbClr").get("val"), "1133EE")
+        self.assertEqual(runs["Series"].find("{*}latin").get("typeface"), "Calibri")
+
+    def test_inline_font_and_fill_validation_is_shared_by_measure_and_draw(self) -> None:
+        group = self.slide.group("body")
+        stops = [(0, "#110099"), (1, "#990011")]
+        gradient = self.slide.linear_gradient(stops)
+        other = Slide().linear_gradient(stops, id="foreign")
+        invalid = self.slide.radial_gradient(stops, fx=1, fy=1)
+        fills = ("none", "red", "#abc", None, ("#111111", 0.5), "url(#missing)", other, invalid,
+                 gradient + " trailing", self.slide.pattern("smGrid"), self.slide.drop_shadow())
+        cases = [{key: value} for key in ("font", "font-family") for value in ("", "  ", None, 3)]
+        cases.extend({"fill": value} for value in fills)
+        cases.extend([{"color": gradient}, {"formula": "x", "fill": gradient},
+                      {"formula": "x", "opacity": 0}, {"formula": "x", "fill-opacity": 0}])
+        for fields in cases:
+            with self.subTest(fields=fields):
+                with self.assertRaises(ValueError) as measured:
+                    self.slide.measure_text(width=200, spans=[("x", fields)])
+                with self.assertRaises(ValueError) as drawn:
+                    group.text(60, 80, 200, spans=[("x", fields)])
+                self.assertEqual(str(measured.exception), str(drawn.exception))
+
+    def test_inline_formula_needs_a_visible_solid_fill_under_gradient_text(self) -> None:
+        gradient = self.slide.linear_gradient([(0, "#110099"), (1, "#990011")])
+        group = self.slide.group("equation")
+        with self.assertRaisesRegex(ValueError, "visible solid"):
+            group.text(50, 80, 300, opacity=0, spans=[("x", {"formula": "x"})])
+        group.text(50, 80, 300, fill=gradient, spans=[("Value ", {}), ("x", {"formula": "x", "fill": "#003366"})])
+        self.check_page()
+        group.text(50, 160, 300, fill=gradient, spans=[("x", {"formula": "x"})])
+        with self.assertRaisesRegex(ValueError, "visible solid"):
+            self.slide.render()
 
     def test_effects_and_primitive_bounds(self) -> None:
         stops = [(0, "#FFAA00"), (1, ("#000000", 0.75))]
@@ -516,6 +834,25 @@ class PageTests(unittest.TestCase):
         self.assertEqual({n.get("type") for n in native.findall(".//{*}headEnd")},
                          {"triangle", "arrow", "stealth", "diamond", "oval"})
         self.assertEqual(len(native.findall(".//{*}tailEnd[@type='triangle']")), len(presets))
+
+    def test_path_joins_export_independently_of_caps(self) -> None:
+        group = self.slide.group("angles")
+        joins = ["round", "bevel", "miter", None]
+        for index, join in enumerate(joins):
+            group.path(f"M{100 + 100 * index} 200 l30 -40 l30 40", stroke="#123456",
+                       stroke_width=4, cap="round", join=join)
+        for join in ("", "butt", "Round", "miter-clip", 1):
+            with self.subTest(join=join), self.assertRaisesRegex(ValueError, "join"):
+                group.path("M10 10 L20 20", stroke="#123456", join=join)
+        self.slide.save(self.page)
+        paths = ET.parse(self.page).findall("./{*}g/{*}path")
+        self.assertEqual([node.get("stroke-linejoin") for node in paths], joins)
+        lines = self.check_written_page().findall(".//{*}sp/{*}spPr/{*}ln")
+        self.assertEqual(len(lines), len(joins))
+        for line, join in zip(lines, joins):
+            self.assertEqual(line.get("cap"), "rnd")
+            if join:
+                self.assertIsNotNone(line.find(f"{{*}}{join}"))
 
     def test_exact_gauge_paths_and_zero_sweep(self) -> None:
         g = self.slide.group("gauge")
@@ -670,6 +1007,42 @@ class PageTests(unittest.TestCase):
         self.assertNotIn("fill", icons[1].attrib)
 
 
+    def test_non_square_icon_uses_longest_side_unless_both_dimensions_are_set(self) -> None:
+        from svg_to_pptx.use_expander import expand_use_data_icons
+
+        icons = self.project / "icons"
+        (icons / "custom").mkdir(parents=True)
+        (icons / "custom" / "wide.svg").write_text(
+            '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 300 100">'
+            '<rect width="300" height="100" fill="#AF2413"/></svg>', encoding="utf-8")
+        self.slide.group("logo").icon("custom/wide", 20, 30, size=120, preserve_color=True)
+        self.slide.group("mapped").icon("custom/wide", 200, 30, w=120, h=90, preserve_color=True)
+        root = self.check_page()
+        logo, mapped = root.findall("./{*}g")
+        self.assertEqual(logo.get("data-pptx-bounds"), "20 30 120 40")
+        self.assertEqual(logo[0].get("size"), "120")
+        self.assertNotIn("width", logo[0].attrib)
+        self.assertNotIn("height", logo[0].attrib)
+        self.assertEqual(mapped.get("data-pptx-bounds"), "200 30 120 90")
+        self.assertEqual(expand_use_data_icons(root, icons), 2)
+        self.assertIn("scale(0.4)", logo[0].get("transform"))
+        self.assertIn("scale(0.4, 0.9)", mapped[0].get("transform"))
+
+    def test_recolored_tall_icon_matches_its_offset_viewbox(self) -> None:
+        from svg_to_pptx.use_expander import expand_use_data_icons
+
+        icons = self.project / "icons"
+        (icons / "custom").mkdir(parents=True)
+        (icons / "custom" / "tall.svg").write_text(
+            '<svg viewBox="-5, 10, 100, 300"><path d="M-5 10H95V310H-5Z"/></svg>', encoding="utf-8")
+        self.slide.group("logo").icon("custom/tall", 20, 30, size=120, fill="#AF2413")
+        root = self.check_page()
+        logo = root.find("./{*}g")
+        self.assertEqual(logo.get("data-pptx-bounds"), "20 30 40 120")
+        self.assertEqual(expand_use_data_icons(root, icons), 1)
+        self.assertIn("scale(0.4)", logo[0].get("transform"))
+        self.assertEqual(logo[0][0].get("transform"), "translate(5, -10)")
+
     def test_italic_reflows_and_matches_drawingml_bounds(self) -> None:
         self.slide.group("italic").text(320, 80, 100, "One two three four five six", style="italic")
         root = self.check_page()
@@ -684,6 +1057,42 @@ class PageTests(unittest.TestCase):
         slide.group("shape").rect(40, 40, 200, 120, fill="url(#missing)")
         with self.assertRaises(ValueError):
             slide.render()
+
+    def test_linked_crops_staging_and_video_identity(self) -> None:
+        from video_motion_plan import build_video_motion_plan
+
+        Image.new("RGB", (800, 400)).save(self.images / "source.png")
+        with self.slide.group("detail", href="#slide-2") as g:
+            g.photo(80, 100, 200, 200, "source.png", crop=(0.2, 0, 0.5, 1))
+            g.photo(320, 100, 200, 200, "source.png", focal=(0.8, 0.2))
+        self.slide.group("hero", href="#slide-2", morph_staging=True).text(1300, 190, 200, "Next")
+        self.slide.save(self.page)
+        checker = SVGQualityChecker(quick_generate=True, canonical_authoring=True)
+        self.assertEqual(checker.check_file(str(self.page))["errors"], [])
+        trace = []
+        xml, _, _, targets, *_ = convert_svg_to_slide_shapes(
+            self.page, slide_count=2, resource_root=self.project, trace_out=trace)
+        slide = ET.fromstring(xml)
+        self.assertEqual([node.get("l") for node in slide.findall(".//{*}srcRect")], ["20000", "40000"])
+        self.assertEqual(len(slide.findall(".//{*}cNvPr/{*}hlinkClick")), 3)
+        self.assertEqual([name for _, name in targets], ["detail", "hero"])
+        trace[0]["animation"] = {"rows": [
+            {"shape_id": sid, "effect": "entrance_fade", "trigger": "after-previous",
+             "offset_ms": 0, "duration_ms": 500} for sid, _ in targets
+        ]}
+        path = self.project / "trace.json"
+        path.write_text(json.dumps({"slides": trace}), encoding="utf-8")
+        objects = build_video_motion_plan(path)["slides"][0]["objects"]
+        self.assertEqual([item["group_id"] for item in objects], ["detail", "hero"])
+
+    def test_linked_root_still_requires_module_bounds(self) -> None:
+        self.slide.group("linked", href="#slide-2").text(80, 100, 200, "Read")
+        self.slide.save(self.page)
+        tree = ET.parse(self.page)
+        tree.find("./{*}a/{*}g").attrib.pop("data-pptx-bounds")
+        tree.write(self.page, encoding="utf-8")
+        errors = SVGQualityChecker(canonical_authoring=True).check_file(str(self.page))["errors"]
+        self.assertTrue(any("linked" in e and "data-pptx-bounds" in e for e in errors), errors)
 
     def test_focal_crop_and_centered_fit_modes(self) -> None:
         Image.new("RGB", (800, 400)).save(self.images / "source.png")
@@ -796,6 +1205,13 @@ class PageTests(unittest.TestCase):
         self.assertEqual((text.get("y"), text.get("fill-opacity")), ("268", "0.85"))
         self.assertEqual(text.get("fill"), f"url(#{pattern.get('id')})")
 
+    def test_block_formula_size_checked_before_adding_the_object(self) -> None:
+        for size in (1, 401):
+            with self.subTest(size=size), self.assertRaisesRegex(ValueError, "font_size"):
+                self.slide.formula("eq", "x", 20, 30, 500, 500, size=size)
+        self.slide.formula("eq", "x", 20, 30, 500, 500, size=400)
+        self.assertEqual(json.loads(ET.fromstring(self.slide.render())[1][0].text)["font_size"], 400)
+
     def test_visual_declarations_and_formula_preview(self) -> None:
         spec = {"type": "column_chart", "frame": [40, 80, 560, 320], "categories": ["A&B", "<C>"]}
         self.slide.chart("trend", spec).table("data", {"type": "record_table"})
@@ -806,12 +1222,121 @@ class PageTests(unittest.TestCase):
             self.assertEqual(set(stub.attrib), {"id", "data-pptx-visual-spec"})
             self.assertEqual(stub.get("data-pptx-visual-spec"), "1")
             self.assertEqual(stub[0].get("type"), "application/json")
-        self.assertEqual(json.loads(chart[0].text), spec)
+        inherited = {"font_family": self.slide.font, "bg": "#FFFFFF"}
+        self.assertEqual(json.loads(chart[0].text), {**spec, "theme": inherited})
+        self.assertEqual(json.loads(table[0].text), {"type": "record_table", "theme": inherited})
         self.assertEqual(formula.get("data-pptx-bounds"), "680 80 500 200")
         self.assertEqual(formula.get("data-pptx-replace-with"), "formula")
         self.assertEqual(json.loads(formula[0].text)["latex"], r"\frac{x}{\sqrt{y}}")
         self.assertEqual(formula[1].text, "(x)/(√(y))")
         self.assertEqual(formula[1].get("text-anchor"), "middle")
+
+    def test_visual_themes_inherit_missing_fields_without_mutating_inputs(self) -> None:
+        cases = (None, {"font_family": "Arial"}, {"bg": "#FFF0DD"},
+                 {"font_family": "Calibri", "bg": "#FFFFFF", "text": "#334455"})
+        for overrides in cases:
+            with self.subTest(overrides=overrides):
+                slide = Slide(font="Georgia, serif", bg="#f0f2f4")
+                expected = {"font_family": slide.font, "bg": "#F0F2F4", **(overrides or {})}
+                chart = {"type": "column_chart"}
+                table = {"type": "record_table"}
+                if overrides is not None:
+                    chart["theme"] = table["theme"] = overrides.copy()
+                slide.chart("trend", chart).table("totals", table)
+                for stub in ET.fromstring(slide.render()).findall("./{*}g"):
+                    self.assertEqual(json.loads(stub[0].text)["theme"], expected)
+                self.assertEqual(chart.get("theme"), overrides)
+                self.assertEqual(table.get("theme"), overrides)
+        for draw, kind in ((self.slide.chart, "column_chart"), (self.slide.table, "record_table")):
+            with self.assertRaisesRegex(ValueError, "theme"):
+                draw("invalid", {"type": kind, "theme": []})
+
+    def test_dark_canvas_keeps_explicit_ink_and_surface(self) -> None:
+        slide = Slide(bg="#0E2233")
+        ink = {"text": "#F8F8FF", "secondary_text": "#DDEEFF", "surface": "#223344",
+               "grid": "#708090", "border": "#AABBCC"}
+        slide.chart("trend", {"type": "column_chart", "theme": ink})
+        stub = ET.fromstring(slide.render()).find("./{*}g")
+        self.assertEqual(json.loads(stub[0].text)["theme"], {**ink, "font_family": slide.font, "bg": "#0E2233"})
+
+    def test_explicit_dark_theme_derives_the_same_colors_as_the_canvas(self) -> None:
+        slide = Slide(bg="#111111")
+        slide.chart("trend", {"type": "column_chart", "theme": {"bg": "#111111"}})
+        slide.table("totals", {"type": "record_table"})
+        chart, table = ET.fromstring(slide.render()).findall("./{*}g")
+        theme = json.loads(chart[0].text)["theme"]
+        self.assertEqual(theme, json.loads(table[0].text)["theme"])
+        self.assertEqual(theme["surface"], "#111111")
+        for key in ("text", "secondary_text", "grid", "border"):
+            ratio = (_luminance(theme[key]) + 0.05) / (_luminance(theme["bg"]) + 0.05)
+            self.assertGreaterEqual(ratio, 4.5 if key.endswith("text") else 3)
+
+    def test_dark_horizontal_charts_do_not_declare_nonexistent_gridlines(self) -> None:
+        from visualization_layout import render
+
+        for kind in ("horizontal_bar_chart", "grouped_bar_chart", "stacked_bar_chart"):
+            with self.subTest(kind=kind):
+                slide = Slide(bg="#111111")
+                data = {"type": kind, "frame": [80, 100, 850, 400], "categories": ["A", "B"],
+                        "series": [{"name": "N", "values": [3, 7]}], "theme": {"bg": "#111111"}}
+                if kind != "horizontal_bar_chart":
+                    data["orientation"] = "horizontal"
+                    data["series"].append({"name": "M", "values": [5, 2]})
+                slide.chart("totals", data)
+                spec = json.loads(ET.fromstring(slide.render()).findtext(".//{*}metadata"))
+                group = ET.fromstring(render(dict(spec, key="totals")))
+                self.assertNotIn("grid_color", json.loads(group.findtext("metadata"))["style"])
+
+    def test_dark_canvas_preserves_contrast_through_visual_expansion(self) -> None:
+        slide = Slide(project_path=self.project, font="Georgia, serif", bg="#0E2233")
+        slide.chart("trend", {
+            "type": "column_chart", "frame": [60, 90, 560, 360], "categories": ["A", "B"],
+            "series": [{"name": "N", "values": [3, 7]}],
+        })
+        slide.table("totals", {
+            "type": "record_table", "frame": [680, 120, 520, 300], "headers": ["Team", "N"],
+            "rows": [["A", 3], ["B", 7]],
+        })
+        slide.save(self.page)
+        chart, table = ET.parse(self.page).findall("./{*}g")
+        theme = json.loads(chart[0].text)["theme"]
+        self.assertEqual(json.loads(table[0].text)["theme"], theme)
+        self.assertEqual(theme["bg"], "#0E2233")
+        for key in ("text", "secondary_text"):
+            for surface in ("bg", "surface"):
+                ratio = (_luminance(theme[key]) + 0.05) / (_luminance(theme[surface]) + 0.05)
+                self.assertGreaterEqual(ratio, 4.5)
+        _run_cli("data_visual_svg.py", "expand", self.project)
+        root = ET.parse(self.page).getroot()
+        chart, table = root.findall("./{*}g")
+        for group in (chart, table):
+            self.assertEqual(group.get("font-family", root.get("font-family")), slide.font)
+            self.assertEqual(json.loads(group[0].text)["style"]["font_family"], slide.font)
+        axes = json.loads(chart[0].text)["axes"]
+        self.assertEqual(json.loads(chart[0].text)["style"]["grid_color"], theme["grid"])
+        self.assertEqual(json.loads(table[0].text)["rows"][0][0]["borders"]["bottom"]["color"], theme["border"])
+        self.assertEqual(axes["category"]["color"], theme["text"])
+        self.assertEqual(axes["value"]["color"], theme["secondary_text"])
+        self.assertEqual(json.loads(table[0].text)["defaults"]["cell"]["color"], theme["text"])
+
+    def test_mermaid_inherits_font_through_expansion_and_respects_overrides(self) -> None:
+        slide = Slide(project_path=self.project, font="Calibri, DengXian")
+        base = {"code": "flowchart LR\nA --> B", "theme": {"font_size": 24}}
+        override = {"font_family": "Cambria, SimSun"}
+        slide.mermaid("inherited", dict(base, frame=[40, 40, 560, 240]))
+        slide.mermaid("explicit", dict(base, frame=[640, 40, 560, 240], theme=override))
+        self.assertEqual(base["theme"], {"font_size": 24})
+        with self.assertRaisesRegex(ValueError, "theme"):
+            slide.mermaid("invalid", dict(base, theme=[]))
+        slide.save(self.page)
+        inherited, explicit = ET.parse(self.page).findall("./{*}g")
+        self.assertEqual(json.loads(inherited[0].text)["theme"], {"font_size": 24, "font_family": slide.font})
+        self.assertEqual(json.loads(explicit[0].text)["theme"], override)
+        _run_cli("mermaid_to_svg.py", "expand", self.project)
+        root = ET.parse(self.page).getroot()
+        inherited, explicit = root.findall("./{*}g")
+        self.assertEqual(inherited.get("font-family", root.get("font-family")), slide.font)
+        self.assertEqual(explicit.get("font-family"), "Cambria, SimSun")
 
     def test_fragment_and_mermaid_expansion(self) -> None:
         draft = Draft("map", 100, 100)
@@ -833,8 +1358,8 @@ class PageTests(unittest.TestCase):
         self.assertEqual(local.get("data-pptx-bounds"), "20 40 100 100")
         self.assertEqual(root.find("./{*}g[@id='flow']").get("data-pptx-mermaid-expanded"), "flowchart")
         self.check_written_page()
-        with self.assertRaises(FileExistsError):
-            self.slide.save(self.page)
+        self.slide.save(self.page)
+        self.assertEqual(self.page.read_text(encoding="utf-8"), self.slide.render())
 
     def test_guard_tracks_multiple_files_and_rejects_unknown_edits(self) -> None:
         slide = Slide()
@@ -901,10 +1426,19 @@ class PageTests(unittest.TestCase):
         card = _run_cli("svg_slide.py", "describe")
         self.assertLess(len(card), 5000)
         self.assertLessEqual(len(card.splitlines()), 60)
-        for word in ("Rect", "Grid", "Slide", "Group", "top-of-box", "bottom_y", "text(", "photo(",
+        self.assertIn(f'FONT = "{self.slide.font}"', card)
+        self.assertEqual(card.count("font=FONT"), 2)
+        self.assertIn("title_size=24,body_size=18", card)
+        for anchor in ("Georgia", "card = Rect(", 'item_style="card"'):
+            self.assertNotIn(anchor, card)
+        for word in ("scripts/{build_slides,deck_common,slides_*}.py", 'role="footer"', "g.subgroup(",
+                     '"font":', '"fill":grad', "path(join=", "Rect", "Grid", "Slide", "Group",
+                     "top-of-box", "bottom_y", "text(", "photo(",
                      "glow(", "pattern(", "ring(", "arc(", "marker_end=", "dash=", "rotate=", "filter=shadow",
                      "picture_text(", "scrim(", "preset(", "boolean(", "chart(", "table(", "mermaid(",
-                     "component(", "icon(", "formula(", "save(", "force=True"):
+                     "component(", "icon(", "formula(", "measure_text(", "container=", "save(", "force=True",
+                     "picture_fill(", "preset_layout(", "background(", "g.rect(", 'id="src"', "pivot=",
+                     "alt=", "href=", "piece_fills=", "exclude_cutters=", "params=", "plot_area("):
             self.assertIn(word, card)
         compile(card, "describe", "exec")
         build = self.project / "scripts" / "build_slides.py"
@@ -915,3 +1449,90 @@ class PageTests(unittest.TestCase):
         )
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(Path(result.stdout.strip()), self.project.resolve())
+
+
+class SlideHashSyncTests(unittest.TestCase):
+    def setUp(self) -> None:
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.project = Path(temporary.name)
+        self.manifest = self.project / "validation/svg_slide_hashes.json"
+        self.page = self.project / "svg_output/01.svg"
+        self.slide = Slide()
+
+    def test_expansion_advances_only_matching_baselines(self) -> None:
+        self.slide.chart("survey", {
+            "type": "column_chart", "frame": [64, 132, 640, 380],
+            "categories": ["A", "B"], "series": [{"name": "Data", "values": [12, 20]}],
+        })
+        self.slide.save(self.page)
+        manual = self.slide.save(self.page.with_name("02.svg"))
+        preview = self.slide.save(self.page.with_name("03.svg"))
+        untracked = self.page.with_name("04.svg")
+        original = self.page.read_bytes()
+        untracked.write_bytes(original)
+        before = json.loads(self.manifest.read_bytes())["hashes"]
+        manual.write_bytes(original + b"<!-- manual -->")
+        guarded_svg_replace(preview, before["svg_output/03.svg"], original + b"<!-- preview -->")
+
+        receipt = json.loads(_run_cli("data_visual_svg.py", "expand", self.project))
+        self.assertEqual(receipt["expanded"], 4)
+        after = json.loads(self.manifest.read_bytes())["hashes"]
+        digest = hashlib.sha256(self.page.read_bytes()).hexdigest()
+        self.assertEqual(after, {**before, "svg_output/01.svg": digest})
+        self.slide.save(self.page)
+        self.assertEqual(self.page.read_bytes(), original)
+        for path in (manual, preview, untracked):
+            with self.subTest(page=path.name), self.assertRaises(FileExistsError):
+                self.slide.save(path)
+
+    def test_trusted_replace_respects_standalone_paths_and_absent_manifests(self) -> None:
+        path = self.project / "01.svg"
+        path.write_bytes(b"<svg/>")
+        digest = hashlib.sha256(path.read_bytes()).hexdigest()
+        guarded_svg_replace(path, digest, b"<svg></svg>", sync_slide_hashes=True)
+        self.assertFalse(self.manifest.parent.exists())
+        self.slide.save(path, force=True)
+        digest = hashlib.sha256(path.read_bytes()).hexdigest()
+        expanded = path.read_bytes() + b"<!-- expanded -->"
+        guarded_svg_replace(path, digest, expanded, sync_slide_hashes=True)
+        self.assertEqual(json.loads(self.manifest.read_bytes())["hashes"], {
+            "01.svg": hashlib.sha256(expanded).hexdigest(),
+        })
+        with self.assertRaisesRegex(SvgWriteConflict, "changed on disk"):
+            guarded_svg_replace(path, digest, b"<svg/>", sync_slide_hashes=True)
+        self.assertEqual(path.read_bytes(), expanded)
+        self.slide.save(path)
+
+    def test_trusted_expansion_preserves_project_relative_keys_in_custom_directories(self) -> None:
+        slide = Slide(project_path=self.project)
+        page = slide.save(self.project / "drafts/part-1/01.svg")
+        original = page.read_bytes()
+        expanded = original + b"<!-- expanded -->"
+        guarded_svg_batch([(page, original, expanded)], sync_slide_hashes=True)
+        self.assertEqual(json.loads(self.manifest.read_bytes())["hashes"], {
+            "drafts/part-1/01.svg": hashlib.sha256(expanded).hexdigest(),
+        })
+        slide.save(page)
+
+    def test_trusted_expansion_rejects_linked_manifest_before_publication(self) -> None:
+        self.page.parent.mkdir()
+        self.page.write_bytes(b"<svg/>")
+        self.manifest.parent.mkdir()
+        self.manifest.symlink_to(self.project / "missing.json")
+        with self.assertRaisesRegex(SvgWriteConflict, "symlink"):
+            guarded_svg_batch([(self.page, b"<svg/>", b"<svg></svg>")], sync_slide_hashes=True)
+        self.assertEqual(self.page.read_bytes(), b"<svg/>")
+
+    def test_manifest_write_failure_rolls_back_expanded_pages(self) -> None:
+        self.slide.save(self.page)
+        second = self.slide.save(self.page.with_name("02.svg"))
+        before = self.manifest.read_bytes()
+        original = self.page.read_bytes()
+        plans = [(p, original, original + b"<!-- expanded -->") for p in (self.page, second)]
+        with patch("svg_write_guard.write_atomic_json", side_effect=OSError("busy")):
+            with self.assertRaisesRegex(OSError, "busy"):
+                guarded_svg_batch(plans, sync_slide_hashes=True)
+        self.assertEqual(self.manifest.read_bytes(), before)
+        self.assertEqual(self.page.read_bytes(), original)
+        self.assertEqual(second.read_bytes(), original)

@@ -55,6 +55,32 @@ def record(
     ))
 
 
+def text_container_issue(
+    result: dict, text: ET.Element, group_id: str | None, subject: str, metrics: dict,
+) -> None:
+    """Put the location and the strongest overflow first in short receipts."""
+    edge = max(_BOUNDS, key=lambda side: metrics[f"overflow_{side}_px"])
+    amount = metrics[f"overflow_{edge}_px"]
+    dimension = "height" if edge in {"top", "bottom"} else "width"
+    required, available = metrics[f"required_{dimension}"], metrics[f"available_{dimension}"]
+    lines = metrics["line_count"]
+    direction = {"top": "down", "bottom": "up", "left": "right", "right": "left"}[edge]
+    message = (
+        f"{result.get('file', '')} [{group_id or 'anonymous group'}] "
+        f"text exceeds rect {edge} by {amount:.2f}px "
+        f"({lines} {'line' if lines == 1 else 'lines'}, {dimension} {required:.2f}px required, "
+        f"{available:.2f}px available) — {subject}"
+    )
+    record(
+        result, "warning", message, rule="text_container_overflow",
+        repair_kind="layout_decision", element_id=text.get("id"), group_id=group_id,
+        metrics=metrics, fix_hint=(
+            f"Increase the rectangle {dimension}, move the text {direction}, "
+            "or widen the text box and reflow the lines."
+        ),
+    )
+
+
 def _chart_length_metrics(marker: ET.Element) -> dict:
     """Locate a mismatched category series using the native payload reader."""
     from svg_to_pptx.native_objects.marker_common import _load_payload
@@ -202,6 +228,13 @@ _PROJECT_HINTS = {
     "template": "Reconcile the template roster and placeholders with its design_spec.md.",
     "communication_trace": "Match design_spec.md page IDs and declarations to the authored SVG roster.",
     "pptx_structure": "Check the reported Master/Layout and slot declarations against the selected prototype.",
+    "visual_craft": "Upgrade visual variety, surface depth, and native visual carriers before publishing.",
+    "deck_table_overuse": (
+        "Limit full-page text tables to 1-2 slides; convert multi-region, process, or numeric slides into geo_map.py maps, diagrams, or charts."
+    ),
+    "deck_flat_visual_craft": (
+        "Add surface depth (s.background() gradient/pattern, restrained drop_shadow/glow) and bespoke visual anchors so the deck does not read flat."
+    ),
 }
 
 
@@ -212,9 +245,10 @@ def project_diagnostic(scope: str, severity: str, message: str, kind: str = "") 
         hint = "Check design_spec.md and rerun project_manager.py compile-lock followed by validate."
     if scope == "communication_trace" and "Native-ready" in message:
         hint = "Match the design_spec.md Native-ready keys to the page's data-pptx-replace-with markers."
+    repair_kind = "layout_decision" if scope == "visual_craft" else "semantic_decision"
     return dict(
         rule=kind or scope, severity=severity, page=None, element_id=None, group_id=None,
-        message=message, metrics={}, repair_kind="semantic_decision",
+        message=message, metrics={}, repair_kind=repair_kind,
         fix_hint=hint,
     )
 

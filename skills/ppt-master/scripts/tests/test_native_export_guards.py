@@ -97,6 +97,35 @@ class NativeExportGuardTests(unittest.TestCase):
                 self.assertEqual([r.find('a:ea', NS).get('typeface') for r in runs], [face, 'Arial'])
         self.assertEqual(unsafe_exported_font_faces('Custom Sans, DengXian Light'), {'latin': 'Custom Sans'})
 
+    def test_chinese_font_aliases_fill_the_east_asian_slot(self) -> None:
+        from svg_to_pptx.drawingml.utils import parse_font_family, redundant_font_stack_faces
+
+        aliases = {
+            '等线': 'DengXian', '等線 Light': 'DengXian Light', '宋体': 'SimSun',
+            '新宋体': 'NSimSun', '黑体': 'SimHei', '楷体': 'KaiTi', '仿宋': 'FangSong',
+            '微软雅黑': 'Microsoft YaHei', '微軟正黑體': 'Microsoft JhengHei',
+            '新細明體': 'PMingLiU', '標楷體': 'DFKai-SB',
+        }
+        for alias, face in aliases.items():
+            with self.subTest(alias=alias):
+                self.assertEqual(parse_font_family(alias), {'latin': face, 'ea': face})
+                for stack in (f"'{alias}', Arial", f'Arial, {alias}'):
+                    self.assertEqual(parse_font_family(stack), {'latin': 'Arial', 'ea': face})
+                    self.assertEqual(redundant_font_stack_faces(stack), {})
+        self._svg('<text font-family="新宋体, Arial" font-size="22" x="60" y="90">A中</text>')
+        run = self._export().find('.//a:r/a:rPr', NS)
+        self.assertEqual(run.find('a:latin', NS).get('typeface'), 'Arial')
+        self.assertEqual(run.find('a:ea', NS).get('typeface'), 'NSimSun')
+
+    def test_serif_fallback_is_case_insensitive_and_respects_explicit_ea(self) -> None:
+        from svg_to_pptx.drawingml.utils import parse_font_family
+
+        for face in ('Cambria', 'Georgia', 'Times New Roman'):
+            with self.subTest(face=face):
+                self.assertEqual(parse_font_family(face.lower()), {'latin': face, 'ea': 'SimSun'})
+                self.assertEqual(parse_font_family(face.upper(), 'ja-JP')['ea'], 'Yu Mincho')
+                self.assertEqual(parse_font_family(f'{face.lower()}, 等线')['ea'], 'DengXian')
+
     def test_explicit_final_source_warns_without_blocking_export(self) -> None:
         from svg_to_pptx.pptx_package.cli import main
 
@@ -627,6 +656,49 @@ class NativeExportGuardTests(unittest.TestCase):
             f'width="10" height="10">{paints}</pattern></defs>'
             '<rect id="pattern-shape" x="100" y="100" width="200" height="100" fill="url(#pat)"/>'
         )
+
+    def test_bullet_retains_run_paint_unless_solid(self) -> None:
+        paints = (
+            ('url(#ramp)', 'gradFill'),
+            ('url(#photo)', 'blipFill'),
+            ('#112233', None),
+        )
+        for fill, expected in paints:
+            with self.subTest(fill=fill):
+                self._svg(
+                    '<defs><linearGradient id="ramp">'
+                    '<stop offset="0" stop-color="#112233"/><stop offset="1" stop-color="#778899"/>'
+                    '</linearGradient><pattern id="photo" data-pptx-text-image-fill="stretch" '
+                    'patternUnits="objectBoundingBox" width="1" height="1">'
+                    f'<image href="{PNG_DATA}" x="0" y="0" width="1" height="1" preserveAspectRatio="none"/>'
+                    '</pattern></defs><text x="80" y="200" font-size="30" fill="#223344">'
+                    f'<tspan fill="{fill}" fill-opacity="0.5">• </tspan>Item</text>'
+                )
+                slide = self._export()
+                if expected:
+                    self.assertIsNone(slide.find('.//a:buChar', NS))
+                    run = slide.find('.//a:r', NS)
+                    self.assertEqual(run.findtext('a:t', namespaces=NS).strip(), '•')
+                    self.assertIsNotNone(run.find(f'a:rPr/a:{expected}', NS))
+                else:
+                    self.assertEqual(slide.find('.//a:buChar', NS).get('char'), '•')
+                    color = slide.find('.//a:buClr/a:srgbClr', NS)
+                    self.assertEqual(color.get('val'), '112233')
+                    self.assertEqual(color.find('a:alphaMod', NS).get('val'), '50000')
+
+    def test_invalid_pattern_fails_checker_and_direct_export(self) -> None:
+        for attrs, reason in (
+            ('data-pptx-pattern="bad"', 'ST_PresetPatternVal'),
+            ('data-pptx-pattern="smGrid" patternTransform="rotate(30)"', 'patternTransform'),
+        ):
+            with self.subTest(attrs=attrs):
+                self._pattern('<path d="M0 0L10 10" stroke="#123456"/>', attrs)
+                self.assertIn(reason, str(self._check()['errors']))
+                with self.assertRaisesRegex(SvgNativeConversionError, reason):
+                    self._export()
+        self._pattern('<path d="M0 0L10 10" stroke="#123456"/>', '')
+        self.assertIn('ltUpDiag', str(self._check()['warnings']))
+        self.assertEqual(self._export().find('.//a:pattFill', NS).get('prst'), 'ltUpDiag')
 
     def test_pattern_missing_foreground_fails_checker_and_export(self) -> None:
         self._pattern('<rect width="10" height="10" fill="#FF0000"/>')
