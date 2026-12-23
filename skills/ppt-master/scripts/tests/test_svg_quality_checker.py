@@ -62,7 +62,7 @@ class ReleaseQualityReceiptTests(unittest.TestCase):
         report = project / 'validation' / 'svg_quality_report.json'
         return json.loads(report.read_text(encoding='utf-8'))
 
-    def test_typography_weighs_visible_characters_and_ranks_pages_without_findings(self) -> None:
+    def test_typography_weighs_visible_characters_and_ranks_pages_with_warnings(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             project = Path(tmp)
             pages = project / 'svg_output'
@@ -83,7 +83,10 @@ class ReleaseQualityReceiptTests(unittest.TestCase):
                 )
             receipt = json.loads(self._run_checker(project, '--quick-generate', '--receipt', 'json'))
             report = json.loads(Path(receipt['report_path']).read_text(encoding='utf-8'))
-            self.assertEqual(receipt['warning_count'], 0, receipt['warning_summary'])
+            self.assertEqual(receipt['warning_count'], 2, receipt['warning_summary'])
+            warning, = receipt['warning_summary']
+            self.assertEqual(warning['rule'], 'readability_small_text_ratio')
+            self.assertEqual(warning['files'], ['02.svg', '03.svg'])
             self.assertEqual(receipt['typography'], report['typography'])
             self.assertEqual(receipt['typography'], {
                 'total_visible_chars': 36, 'p10_pt': 10.9, 'p50_pt': 12.0, 'p90_pt': 12.0,
@@ -103,6 +106,45 @@ class ReleaseQualityReceiptTests(unittest.TestCase):
             log = self._run_checker(project, '--quick-generate')
             self.assertEqual(log.count('Typography (pt):'), 1)
             self.assertIn('P10=10.9 P50=12.0 P90=12.0 | <11pt=19.4% <12pt=41.7%', log)
+
+    def test_native_and_unexpanded_chart_labels_do_not_mask_small_body_copy(self) -> None:
+        for marker in ('data-pptx-replace-with="chart"', 'data-pptx-visual-spec="1"'):
+            with self.subTest(marker=marker):
+                root = _parse_svg(
+                    f'<g id="sales" {marker}><g font-size="24"><text x="50" y="70">{"x" * 60}</text></g></g>'
+                    f'<text x="50" y="200" font-size="15">{"a" * 40}</text>',
+                    view_box='0 0 1280 720',
+                )
+                # Isolate size classification from native payload validation and stub expansion.
+                counts, body, authored_body, _ = SVGQualityChecker()._record_typography(root, Path('01.svg'))
+                self.assertEqual(counts, {18.0: 60, 11.2: 40})
+                self.assertEqual(body, {11.2: 40})
+                self.assertEqual(authored_body, {11.25: 40})
+
+    def test_flat_swiss_deck_has_no_visual_craft_warning(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            project = Path(tmp)
+            pages = project / 'svg_output'
+            pages.mkdir()
+            for index in range(1, 9):
+                (pages / f'{index:02}.svg').write_text(
+                    f'<svg xmlns="{SVG_NS}" viewBox="0 0 1280 720" lang="en-US" '
+                    'data-pptx-page-role="content" font-family="Arial">'
+                    '<rect width="1280" height="720" fill="#FFFFFF"/>'
+                    '<g id="title" data-pptx-bounds="72 90 1000 160">'
+                    '<rect x="72" y="90" width="1000" height="8" fill="#E32119"/>'
+                    f'<text x="72" y="210" font-size="88" fill="#111111">Solar / {index:02}</text>'
+                    '</g></svg>',
+                    encoding='utf-8',
+                )
+            report = self._check(project, '--quick-generate')
+            self.assertNotIn('deck_flat_visual_craft', {d['rule'] for d in report['diagnostics']})
+            self.assertEqual(report['summary']['warnings'], 0, report['diagnostics'])
+            carriers = report['carrier_receipt']
+            self.assertEqual(carriers['pages'], 8)
+            self.assertEqual(carriers['totals']['text_elements'], 8)
+            for key in ('image_placements', 'gradient_uses', 'filter_uses'):
+                self.assertEqual(carriers['totals'][key], 0, key)
 
     def test_compact_receipt_writes_exportable_report_and_keeps_early_separate(self) -> None:
         with tempfile.TemporaryDirectory(prefix="deck's receipt ") as tmp:
@@ -791,6 +833,178 @@ class TextPictureFillReferenceTests(unittest.TestCase):
         # pattern image is a placement only through the text fill path.
         _root, _parents, visible = SVGQualityChecker._visible_image_elements(root)
         self.assertEqual(visible, [])
+
+
+class VerticalAlignmentTests(unittest.TestCase):
+    bar = '<rect id="accent" x="100" y="100" width="8" height="158" fill="#C8231C"/>'
+    label = '<text x="128" y="119" font-size="20">Label</text>'
+    card = '<rect x="100" y="100" width="250" height="118" fill="#FFFFFF"/>'
+
+    def _check(self, body: str, attrs: str = '', *, valid: bool = True) -> list[dict]:
+        with tempfile.TemporaryDirectory() as tmp:
+            page = Path(tmp) / '01.svg'
+            page.write_text(
+                f'<svg xmlns="{SVG_NS}" viewBox="0 0 1280 720" font-family="Arial" '
+                'lang="en-US" data-pptx-page-role="content">'
+                f'<g id="unit" data-pptx-bounds="0 0 1280 720" {attrs}>{body}</g></svg>',
+                encoding='utf-8',
+            )
+            result = SVGQualityChecker().check_file(str(page))
+        if valid:
+            self.assertEqual(result['errors'], [])
+            self.assertTrue(result['passed'])
+        else:
+            self.assertFalse(any('Failed to read file' in e for e in result['errors']))
+        hits = [d for d in result['diagnostics'] if d['rule'] in {'dangling_accent_bar', 'top_heavy_box_content'}]
+        for hit in hits:
+            self.assertEqual(hit['severity'], 'warning')
+            self.assertEqual(hit['repair_kind'], 'layout_decision')
+            self.assertIn(hit['fix_hint'], hit['message'])
+        return hits
+
+    def test_bar_follows_last_ink_and_ignores_the_opposite_column(self) -> None:
+        hit, = self._check(
+            '<rect x="0" y="20" width="68" height="300"/>' + self.bar + self.label
+            + '<text x="128" y="150" font-size="16">Source<tspan x="128" dy="26">Credit</tspan></text>'
+        )
+        self.assertEqual(hit['rule'], 'dangling_accent_bar')
+        self.assertEqual((hit['group_id'], hit['element_id']), ('unit', 'accent'))
+        self.assertEqual(hit['metrics']['bar_bounds'], [100, 100, 8, 158])
+        self.assertAlmostEqual(hit['metrics']['content_bottom'], 177.6)
+        self.assertAlmostEqual(hit['metrics']['dangling_px'], 80.4)
+        self.assertIn('text_bottom', hit['fix_hint'])
+
+    def test_thick_line_with_copy_on_left_and_transformed_ink(self) -> None:
+        hit, = self._check(
+            '<g transform="translate(20 40) scale(2)" stroke="#DD3311" stroke-width="2">'
+            '<line x1="202" y1="50" x2="201" y2="130"/></g>'
+            '<g transform="translate(20 40)"><text x="380" y="120" text-anchor="end" font-size="20">Quote</text></g>'
+        )
+        self.assertEqual(hit['metrics']['bar_bounds'], [420, 140, 6, 160])
+        self.assertAlmostEqual(hit['metrics']['content_bottom'], 162)
+
+    def test_decorative_rule_and_separate_copy_group(self) -> None:
+        hit, = self._check(
+            '<line x1="104" y1="100" x2="104" y2="258" stroke="#C8231C" stroke-width="8" '
+            'id="rule-1" data-pptx-role="decoration"/><g id="copy">' + self.label + '</g>'
+        )
+        self.assertEqual(hit['rule'], 'dangling_accent_bar')
+        self.assertAlmostEqual(hit['metrics']['dangling_px'], 137)
+
+    def test_bar_requires_both_absolute_and_proportional_tail(self) -> None:
+        for height, delta, count in ((100, 49, 1), (100, 49.1, 0), (200, 137, 1), (200, 137.1, 0)):
+            with self.subTest(height=height, delta=delta):
+                body = (self.bar.replace('158', str(height)) + '<text x="126" y="117" font-size="20">Top</text>'
+                        + f'<text x="126" y="{117 + delta}" font-size="20">Last</text>')
+                self.assertEqual(len(self._check(body)), count)
+
+    def test_bar_excludes_dividers_chrome_unrelated_and_occupied_space(self) -> None:
+        line = '<line x1="104" y1="100" x2="104" y2="258" stroke="{}" stroke-width="{}"/>'
+        for shape in (
+            line.format('#FF0000', 2), line.format('#CCCCCC', 5),
+            self.bar.replace('width="8"', 'width="2.5"'), self.bar.replace('158', '468'),
+            self.bar.replace('158', '59'), self.bar.replace('158', '72').replace('width="8"', 'width="14"'),
+            self.bar.replace('fill="#C8231C"', 'fill="none" stroke="#C8231C"'),
+        ):
+            with self.subTest(shape=shape):
+                self.assertEqual(self._check(shape + self.label), [])
+        for x, y in ((111, 119), (165, 119), (128, 146), (128, 104)):
+            with self.subTest(x=x, y=y):
+                self.assertEqual(self._check(self.bar + f'<text x="{x}" y="{y}" font-size="20">A</text>'), [])
+        for extra in (
+            '<circle cx="170" cy="195" r="8"/>',
+            '<text x="128" y="240" font-size="20">Last</text>',
+            '<text x="80" y="119" text-anchor="end" font-size="20">Left</text>',
+        ):
+            with self.subTest(extra=extra):
+                self.assertEqual(self._check(extra + self.bar + self.label), [])
+
+    def test_side_border_is_part_of_the_card(self) -> None:
+        frame = '<rect x="100" y="100" width="260" height="158" fill="#EEEEEE"/>'
+        hit, = self._check(frame + self.bar + self.label)
+        self.assertEqual(hit['rule'], 'top_heavy_box_content')
+
+    def test_bordered_and_preset_labels_use_ink_padding(self) -> None:
+        shapes = [
+            '<rect x="100" y="100" width="250" height="56" fill="none" stroke="#222222"/>',
+            '<polygon points="100,100 330,100 350,128 330,156 100,156"/>',
+            '<path d="M100 100h230l20 20v36H100Z"/>',
+            *(render_preset_shape_fragment(name, (100, 100, 250, 56), element_id='plate',
+                                           style={'fill': '#FFFFFF', 'stroke': 'none'})
+              for name in ('homePlate', 'roundRect', 'snip1Rect')),
+        ]
+        for shape in shapes:
+            with self.subTest(shape=shape[:70]):
+                hit, = self._check(shape + '<text x="225" y="130.7" text-anchor="middle" font-size="22">City</text>')
+                self.assertEqual(hit['rule'], 'top_heavy_box_content')
+                self.assertEqual(hit['metrics']['box_bounds'], [100, 100, 250, 56])
+                self.assertAlmostEqual(hit['metrics']['top_pad'], 12)
+                self.assertAlmostEqual(hit['metrics']['bottom_pad'], 23.1)
+                self.assertIn('valign="middle"', hit['fix_hint'])
+
+    def test_stack_uses_all_lines_and_excludes_flush_stripe_and_duplicate_border(self) -> None:
+        hit, = self._check(
+            self.card + self.card.replace('fill="#FFFFFF"', 'fill="none" stroke="#222222"')
+            + '<rect x="100" y="100" width="250" height="8" fill="#AA4411"/>'
+            '<text x="120" y="136.7" font-size="22">Title</text>'
+            '<text x="120" y="160" font-size="16">One<tspan x="120" dy="20">Two</tspan></text>'
+            '<circle cx="170" cy="200" r="12" opacity="0"/>'
+        )
+        self.assertEqual(hit['metrics']['line_count'], 3)
+        self.assertAlmostEqual(hit['metrics']['top_pad'], 18)
+        self.assertAlmostEqual(hit['metrics']['bottom_pad'], 36.4)
+        self.assertIn('s.measure_text()', hit['fix_hint'])
+
+    def test_box_thresholds_use_unrounded_padding_and_line_count(self) -> None:
+        for top, bottom, lines, count in (
+            (9, 17, 1, 1), (9, 16.99, 1, 0), (19.5, 30, 1, 1), (19.51, 30, 1, 0),
+            (14, 32, 2, 1), (14.01, 32, 2, 0), (10, 31.99, 2, 0), (30, 50, 2, 1), (30.01, 50, 2, 0),
+        ):
+            with self.subTest(top=top, bottom=bottom, lines=lines):
+                height = top + 19 + (lines - 1) * 24 + bottom
+                more = '<tspan x="120" dy="24">Next</tspan>' if lines == 2 else ''
+                body = (self.card.replace('118', str(height))
+                        + f'<text x="120" y="{117 + top}" font-size="20">Label{more}</text>')
+                self.assertEqual(len(self._check(body)), count)
+
+    def test_complex_occupied_and_nonrectangular_boxes_are_excluded(self) -> None:
+        for shape in (
+            '<circle cx="200" cy="202" r="10"/>',
+            '<line x1="120" y1="204" x2="320" y2="204" stroke="#777777"/>',
+            '<path d="M120 204H320" stroke="#333333" stroke-width="2" fill="none"/>',
+            '<polyline points="120,204 320,204" stroke="#333333"/>',
+            '<rect x="120" y="145" width="180" height="38"/>',
+            '<path d="M120 140 Q200 230 310 140" fill="none" stroke="#777777"/>',
+            '<image href="missing.png" x="130" y="148" width="50" height="50" transform="rotate(10 155 173)"/>',
+            '<use data-icon="custom/marker" x="122" y="186" size="24"/>',
+            '<g data-pptx-replace-with="chart"><rect x="120" y="145" width="40" height="40"/></g>',
+        ):
+            with self.subTest(shape=shape):
+                self.assertEqual(self._check(self.card + self.label + shape, valid=False), [])
+        for shape in (
+            '<path d="M100 100H350L200 218Z"/>', '<polygon points="100,100 350,100 200,218"/>',
+            self.card.replace('118', '361'), self.card.replace('250', '79'), self.card.replace('118', '35'),
+            self.card.replace('width="250"', 'width="1179"'), self.card.replace('#FFFFFF', 'none'),
+        ):
+            with self.subTest(shape=shape):
+                self.assertEqual(self._check(shape + self.label), [])
+
+    def test_text_ownership_requires_eighty_percent_overlap(self) -> None:
+        for anchor, expected in ((260, 1), (335, 0), (350, 0)):
+            with self.subTest(anchor=anchor):
+                label = f'<text x="{anchor}" y="119" text-anchor="middle" font-size="20">Placement</text>'
+                self.assertEqual(len(self._check(self.card + label)), expected)
+
+    def test_structural_hidden_and_native_content_never_warns(self) -> None:
+        for attrs in ('data-pptx-role="footer"', 'data-pptx-replace-with="table"', 'data-pptx-diagram="steps"',
+                      'opacity="0"', 'visibility="hidden"', 'transform="rotate(3)"'):
+            with self.subTest(attrs=attrs):
+                content = self.bar + self.card.replace('x="100"', 'x="120"') + self.label
+                self.assertEqual(self._check(content, attrs, valid=False), [])
+        self.assertEqual(self._check('<g id="page-footer">' + self.card + self.label + '</g>'), [])
+        for attrs in ('fill="none"', 'fill-opacity="0"', 'opacity="0"'):
+            with self.subTest(attrs=attrs):
+                self.assertEqual(self._check(self.card + self.label.replace('<text', '<text ' + attrs)), [])
 
 
 class SVGQualityCheckerBoundsTests(unittest.TestCase):
@@ -1587,7 +1801,7 @@ class AggregatedProjectErrorSummaryTests(unittest.TestCase):
                 good_res['diagnostics'],
             )
 
-    def test_deck_visual_craft_warnings_for_table_dump_and_flat_deck(self) -> None:
+    def test_deck_visual_craft_warns_for_dominant_tables(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             svg_dir = Path(tmp) / 'svg_output'
             svg_dir.mkdir()
@@ -1611,9 +1825,10 @@ class AggregatedProjectErrorSummaryTests(unittest.TestCase):
                 )
             checker = SVGQualityChecker(quick_generate=True)
             checker.check_directory(str(svg_dir))
-            craft_rules = {kind for _sev, kind, _msg in checker._visual_craft_issues}
-            self.assertIn('deck_table_overuse', craft_rules)
-            self.assertIn('deck_flat_visual_craft', craft_rules)
+            self.assertEqual(
+                [(severity, kind) for severity, kind, _ in checker._visual_craft_issues],
+                [('warning', 'deck_table_overuse')],
+            )
 
     def test_opaque_pattern_overlay_blocks_occluded_gradient_background(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
