@@ -21,6 +21,7 @@ import json
 import math
 import re
 from collections import Counter, defaultdict
+from dataclasses import dataclass
 from functools import cache
 from pathlib import Path
 from typing import Dict, List, Tuple
@@ -67,6 +68,7 @@ from svg_xml import (
     mermaid_stubs,
     is_svg_element,
 )
+from text_measure import VISUAL_DESCENT_EM
 from typography_summary import format_typography, summarize_svg_typography
 
 from . import (
@@ -76,6 +78,7 @@ from . import (
     panel_spacing,
     svg_contracts,
     text_containers,
+    vertical_alignment,
 )
 from .image_references import NON_VISUAL_SVG_TAGS as _NON_VISUAL_SVG_TAGS
 from .xml_support import (
@@ -1239,6 +1242,33 @@ def _parse_placeholders_fallback(block: str) -> Dict[str, Tuple[str, ...]]:
     return out
 
 
+@dataclass(frozen=True)
+class _ReadingLimits:
+    small_pt: float
+    limit_pct: int
+    table_pt: float
+    body_floor_pt: float
+    body_target_pt: float
+    body_small_pt: float
+    body_limit_pct: int
+
+
+_READING_LIMITS = {
+    'balanced': _ReadingLimits(
+        small_pt=11, limit_pct=40, table_pt=10.5,
+        body_floor_pt=12, body_target_pt=13.5, body_small_pt=12.75, body_limit_pct=30,
+    ),
+    'presentation': _ReadingLimits(
+        small_pt=12, limit_pct=25, table_pt=12,
+        body_floor_pt=15, body_target_pt=18, body_small_pt=16.5, body_limit_pct=25,
+    ),
+    'text': _ReadingLimits(
+        small_pt=9, limit_pct=45, table_pt=9,
+        body_floor_pt=10.5, body_target_pt=12, body_small_pt=11.25, body_limit_pct=35,
+    ),
+}
+
+
 class SVGQualityChecker:
     """SVG quality checker"""
 
@@ -1577,14 +1607,14 @@ class SVGQualityChecker:
                         result,
                     )
 
-                # 11. Advisory contrast, reading-size and panel spacing checks.
+                # 11. Contrast, reading-size and panel spacing checks.
                 if not self.template_mode:
                     self._check_solid_background_contrast(
                         root,
                         result,
                     )
                     self._check_opaque_pattern_overlay(root, result)
-                    self._check_readability(root, svg_path, result)
+                    self._check_readability(root, svg_path, result, content)
                     self._check_cjk_orphan_wraps(root, result)
                     self._check_panel_spacing(root, result)
                     self._record_craft_page(root, svg_path)
@@ -5183,7 +5213,7 @@ class SVGQualityChecker:
             declared = cls._resolved_root_module_bounds(node)
             if declared is not None:
                 return declared[1]
-        if _native_replacement_kind is None:
+        if kind not in {'chart', 'table'} or _native_replacement_kind is None:
             return None
         from svg_to_pptx.native_objects.marker_common import (
             _load_payload,
@@ -5379,6 +5409,123 @@ class SVGQualityChecker:
 
         line_geometry.check_lines(result, rules, text_spans, canvas)
 
+    @classmethod
+    def _alignment_shape(cls, node, parents, definitions, tag, preset):
+        """Resolve one painted shape, folding a preset's fallback into its frame."""
+        from svg_to_pptx.native_objects.marker_common import _apply_matrix_bbox, _element_local_bbox
+
+        if tag in {'image', 'svg'}:
+            return cls._transformed_rect_bounds(node, cls._rect_geometry(node), parents), 'graphic'
+        filled = tag != 'line' and cls._visible_rect_paint(node, parents, definitions, 'fill')
+        if not filled and not cls._visible_rect_paint(node, parents, definitions, 'stroke'):
+            return None, None
+        if tag == 'use' and node.get('size'):
+            size = _parse_project_geometry_length(node.get('size'), 'size')
+            x = _parse_project_geometry_length(node.get('x', '0'), 'x')
+            y = _parse_project_geometry_length(node.get('y', '0'), 'y')
+            return cls._transformed_rect_bounds(node, (x, y, size, size), parents), 'mark'
+        matrix = cls._accumulated_transform_matrix(node, parents)
+        if preset and node.get('data-pptx-frame'):
+            frame = _parse_positive_bounds(node.get('data-pptx-frame'))
+            bounds = cls._transformed_rect_bounds(node, frame, parents)
+        else:
+            local = _element_local_bbox(node)
+            bounds = _apply_matrix_bbox(local, matrix) if local else None
+        if bounds is None:
+            return None, None
+        x, y, right, bottom = bounds
+        w, h = right - x, bottom - y
+        if tag == 'line' or (tag in {'path', 'polyline'} and min(w, h) == 0):
+            if filled and not cls._visible_rect_paint(node, parents, definitions, 'stroke'):
+                return None, None
+            raw = _effective_presentation_value(node, 'stroke-width', parents) or '1'
+            stroke = _parse_project_geometry_length(raw, 'stroke-width')
+            if w <= 0.05 * h:
+                thickness = stroke * matrix[0]
+                bounds = (x - thickness / 2, y, right + thickness / 2, bottom)
+                markers = any(node.get(f'marker-{end}') for end in ('start', 'mid', 'end'))
+                if tag == 'line' and 4 <= thickness <= 14 and not markers:
+                    color = _effective_presentation_value(node, 'stroke', parents)
+                    rgb, _ = cls._resolve_solid_rgb_and_alpha(color, None, 1)
+                    if rgb and max(rgb) - min(rgb) > 20:
+                        return bounds, 'bar'
+            elif h <= 0.05 * w:
+                pad = stroke * matrix[3] / 2
+                bounds = (x, y - pad, right, bottom + pad)
+        if tag == 'rect' and filled and 3 <= w <= 14:
+            return bounds, 'bar'
+        if w >= 80 and h >= 36 and vertical_alignment.box_like(node, tag, preset):
+            return bounds, 'box'
+        return bounds, 'mark'
+
+    @classmethod
+    def _check_vertical_alignment(cls, root, result, parents, definitions, canvas, text_layouts):
+        """Keep native objects as obstacles and reuse measured ink for visible copy."""
+        from svg_to_pptx.native_objects.marker_common import _fallback_bbox
+
+        items = []
+
+        def visit(node, group_id=None):
+            tag = _local_name(node)
+            name = node.get('id', '').lower()
+            if tag in _NON_VISUAL_SVG_TAGS or 'footer' in name:
+                return
+            if tag in {'image', 'svg'}:
+                if cls._is_hidden_element(node, parents) or cls._has_zero_opacity(node, parents):
+                    return
+            elif not cls._visible_panel_frame(node, parents):
+                return
+            preset = node.get('data-pptx-prst') or node.get('data-pptx-preset')
+            native = cls._carrier_native_replacement_kind(node)
+            role = (node.get('data-pptx-role') or node.get('role') or '').lower()
+            # Expanded diagram_layout fragments keep numbered node groups under their own ID.
+            diagram = tag == 'g' and name and node.get(_BOUNDS_ATTR) and any(
+                child.get('id', '').startswith(node.get('id') + '--node-') for child in node
+            )
+            graphic = (
+                native or diagram or role in {'chart', 'table', 'diagram'} or name.endswith('-chartarea')
+                or node.get(SEMANTIC_OBJECT_ATTRIBUTE) == SEMANTIC_TABLE_KIND
+                or any(key in node.attrib for key in ('data-pptx-visual-spec', 'data-pptx-diagram',
+                                                      'data-pptx-mermaid', 'data-pptx-component'))
+            )
+            decoration = role == 'decoration' and tag in {'rect', 'line', 'path', 'polyline'}
+            if not graphic and not decoration and tag != 'image' and cls._container_exempt(node):
+                return
+            if not graphic and tag in {'g', 'a'} and not preset:
+                for child in node:
+                    visit(child, node.get('id') or group_id)
+                return
+            lines = 0
+            try:
+                if graphic:
+                    kind = 'graphic'
+                    bounds = cls._native_panel_bounds(node, native, parents)
+                    if bounds is None:
+                        parent = parents.get(id(node))
+                        bounds = _fallback_bbox(node, cls._accumulated_transform_matrix(parent, parents))
+                elif tag == 'text':
+                    if node not in text_layouts or cls._is_invisible_text_paint(node, parents, check_color_alpha=True):
+                        return
+                    kind = 'text'
+                    frame, rows = text_layouts[node]
+                    # Only replace the descent tail. Keep each line's actual transformed baseline.
+                    ink_bottom = max(
+                        _transform_point(cls._accumulated_transform_matrix(row, parents),
+                                         x, y + VISUAL_DESCENT_EM * size)[1]
+                        for row, x, y, _, size in rows
+                    )
+                    bounds, lines = (*frame[:3], ink_bottom), len(rows)
+                else:
+                    bounds, kind = cls._alignment_shape(node, parents, definitions, tag, preset)
+            except (RuntimeError, TypeError, ValueError, OverflowError):
+                return  # Geometry and paint validators own malformed inputs.
+            if bounds and bounds[2] > bounds[0] and bounds[3] > bounds[1]:
+                items.append(vertical_alignment.Item(bounds, kind, group_id, node.get('id'), lines))
+
+        for child in root:
+            visit(child)
+        vertical_alignment.check_alignment(result, items, canvas)
+
     def _check_text_container(
         self, result, text, parents, canvas, lines, polygons, text_bounds, rect_bounds,
     ) -> None:
@@ -5486,6 +5633,7 @@ class SVGQualityChecker:
             Tuple[ET.Element, ET.Element, List[Tuple[Tuple[Tuple[float, float], ...], float, bool]]]
         ] = []
         page_overflow_text_ids: set[int] = set()
+        text_layouts = {}
         unverified: List[str] = []
         structured_page = all(
             (root.get(attribute) or '').strip()
@@ -5610,6 +5758,8 @@ class SVGQualityChecker:
                     result, text_element, parent_by_id, canvas,
                     lines, line_polys, page_estimated, rect_bounds,
                 )
+                if len(lines) == len(line_polys) and all(aligned for _, _, aligned in line_polys):
+                    text_layouts[text_element] = page_estimated, lines
             if (
                 not morph_staging
                 and self._record_canvas_text_overflow(
@@ -5771,6 +5921,7 @@ class SVGQualityChecker:
 
         if not self.template_mode and included_text_ids is None and canvas is not None:
             self._check_line_geometry(root, result, collision_candidates, parent_by_id, canvas)
+            self._check_vertical_alignment(root, result, parent_by_id, definitions, canvas, text_layouts)
 
     def _check_unmergeable_leading_text(self, root: ET.Element, result: Dict) -> None:
         """Warn when leading text cannot be normalized into one PPT text frame."""
@@ -7497,7 +7648,7 @@ class SVGQualityChecker:
         return 'text' if canvas and canvas[3] > canvas[2] else 'balanced'
 
     @classmethod
-    def _readability_runs(cls, root: ET.Element):
+    def _readability_runs(cls, root: ET.Element, content: str = ''):
         """Classify painted runs while retaining the table owner for advisory checks."""
         if not (_resolve_project_font_sizes and _font_px_to_hpt and _split_project_text_clusters):
             return
@@ -7508,42 +7659,87 @@ class SVGQualityChecker:
             return  # Invalid sizes belong to the existing property checks.
 
         canvas = _parse_viewbox_values(root.get('viewBox', ''))
+        vh = canvas[3] if canvas else 720.0
+        strip_y = 0.89 * vh
+        strip_size = 16 * vh / 720
+        # ElementTree drops plot comments. Match only the chart object named by each marker.
+        chart_ids = set(re.findall(r'<!--\s*chart-plot-area:\s*object=([^\s|]+)', content))
 
-        def visit(node, table=None, in_text=False, footer=False):
+        def line_position(node, x=0.0, y=0.0):
+            """Accumulate line offsets in local coordinates before applying group transforms."""
+            try:
+                if 'x' in node.attrib:
+                    x = _parse_project_geometry_length(node.get('x'), 'x')
+                if 'y' in node.attrib:
+                    y = _parse_project_geometry_length(node.get('y'), 'y')
+                if 'dy' in node.attrib:
+                    y += _parse_project_geometry_length(node.get('dy'), 'dy')
+            except ValueError:
+                return 0.0, 0.0  # Geometry checks report unsupported coordinates.
+            return x, y
+
+        def painted_run(node, raw, table, category, position):
+            if (
+                not raw or not raw.strip()
+                or cls._is_hidden_element(node, parents)
+                or cls._has_zero_opacity(node, parents)
+                or cls._is_invisible_text_paint(node, parents, check_color_alpha=True)
+            ):
+                return
+            size = sizes[id(node)]
+            if category == 'body' and size <= strip_size:
+                matrix = cls._accumulated_transform_matrix(node, parents)
+                _, y = _transform_point(matrix, *position) if matrix is not None else position
+                if y >= strip_y:
+                    category = 'footer_source'
+            yield size, raw, table, category, cls._resolved_font_family(node, parents)
+
+        def visit(node, table=None, category='body', position=None):
             tag = _local_name(node)
             if tag in _NON_VISUAL_SVG_TAGS or tag in {'clipPath', 'mask', 'filter', 'pattern', 'symbol', 'marker'}:
                 return
             if canvas and cls._is_off_canvas_morph_group(node, canvas):
                 return
+            kind = cls._carrier_native_replacement_kind(node)
+            role = node.get('data-pptx-role', '').lower()
+            name = node.get('id', '').lower()
             if (
-                cls._carrier_native_replacement_kind(node) == 'table'
+                kind == 'table'
                 or node.get(SEMANTIC_OBJECT_ATTRIBUTE) == SEMANTIC_TABLE_KIND
                 or node.get('role') == 'table'
-                or node.get('data-pptx-role') == 'table'
+                or role == 'table'
                 or tag == 'table'
             ):
                 table = node
-            footer = footer or (
-                node.get('data-pptx-role') in {'footer', 'page-number', 'source'}
-                or node.get('data-pptx-placeholder') in {'footer', 'slide-number'}
-                or re.search(r'(?:^|[-_.])(footer|sources?|footnotes?)(?:$|[-_.])', node.get('id', ''), re.I)
-            )
-            in_text = in_text or tag == 'text'
-            if (
-                in_text
-                and not cls._is_hidden_element(node, parents)
-                and not cls._has_zero_opacity(node, parents)
-                and not cls._is_invisible_text_paint(node, parents, check_color_alpha=True)
-            ):
-                pt = _font_px_to_hpt(sizes[id(node)]) / 100
-                category = 'table' if table is not None else 'footer_source' if footer else 'body'
-                family = cls._resolved_font_family(node, parents)
-                # A child's tail inherits its parent's size and visibility.
-                for raw in (node.text, *(child.tail for child in node)):
-                    if raw and raw.strip():
-                        yield pt, raw, table, category, family
+                category = 'table'
+            elif category == 'body':
+                if (
+                    role in {'footer', 'page-number', 'source'}
+                    or node.get('role', '').lower() == 'footer'
+                    or node.get('data-pptx-placeholder') in {'footer', 'slide-number'}
+                    or 'footer' in name
+                    or re.search(r'(?:^|[-_.])(sources?|footnotes?)(?:$|[-_.])', name)
+                ):
+                    category = 'footer_source'
+                elif (
+                    kind == 'chart' or 'data-pptx-visual-spec' in node.attrib
+                    or name.endswith('-chartarea') or name == 'chartarea'
+                    or 'chart-plot-area' in name or node.get('id') in chart_ids
+                ):
+                    category = 'chart'
+                elif role == 'decoration':
+                    category = 'decoration'
+            if tag == 'text':
+                position = line_position(node)
+            if position is not None:
+                yield from painted_run(node, node.text, table, category, position)
             for child in node:
-                yield from visit(child, table, in_text, footer)
+                if position is not None and cls._is_line_tspan(child):
+                    position = line_position(child, *position)
+                yield from visit(child, table, category, position)
+                if position is not None and child.tail:
+                    # A tail stays on the current line with its parent's formatting.
+                    yield from painted_run(node, child.tail, table, category, position)
 
         yield from visit(root)
 
@@ -7557,15 +7753,20 @@ class SVGQualityChecker:
             if lower is None and cumulative * 2 >= total:
                 lower = size
             if cumulative * 2 > total:
-                return round((lower + size) / 2, 2)
+                return (lower + size) / 2
 
-    def _record_typography(self, root: ET.Element, svg_path: Path, table_pt: float = 0.0):
+    def _record_typography(self, root: ET.Element, svg_path: Path, table_pt: float = 0.0, content: str = ''):
         """Share the visible-run scan with readability checks where they apply."""
         groups = defaultdict(Counter)
+        authored_body = Counter()
         small_runs = defaultdict(list)
-        for pt, raw, table, category, family in self._readability_runs(root):
+        for size_px, raw, table, category, family in self._readability_runs(root, content):
+            pt = _font_px_to_hpt(size_px) / 100
             chars = sum(not ch.isspace() for ch in _split_project_text_clusters(raw))
             groups[category][pt] += chars
+            if category == 'body':
+                # Export rounds to tenths of a point, turning 15 px (11.25 pt) into 11.2 pt.
+                authored_body[size_px * 0.75] += chars
             if table is not None and pt < table_pt:
                 small_runs[table].append(pt)
             if family:
@@ -7581,19 +7782,48 @@ class SVGQualityChecker:
                     if ch in '0123456789':
                         usage['digits'] = True
         self._typography[self.typography_prefix + svg_path.name] = groups
-        return sum(groups.values(), Counter()), small_runs
+        return sum(groups.values(), Counter()), groups.get('body', Counter()), authored_body, small_runs
 
-    def _check_readability(self, root: ET.Element, svg_path: Path, result: Dict) -> None:
-        """Report voluntary layout decisions independently of locked typography."""
-        mode = self._readability_mode(svg_path, root)
-        if mode == 'presentation':
-            small_pt, limit_pct, table_pt = 10.0, 25, 10.0
-        elif mode in {'text', 'handout'}:
-            small_pt, limit_pct, table_pt = 8.0, 45, 7.5
+    def _check_body_readability(
+        self, body_counts: Counter, authored_body: Counter, svg_path: Path, result: Dict,
+        mode: str, limits: _ReadingLimits,
+    ) -> None:
+        """Apply one body finding per slide using unrounded character shares."""
+        body_total = sum(body_counts.values())
+        if self.template_mode or body_total < 40:
+            return
+        median = round(self._weighted_median_pt(body_counts, body_total), 2)
+        below_floor = sum(n for pt, n in body_counts.items() if pt < limits.body_floor_pt)
+        lock = self._get_spec_lock(svg_path) or {}
+        anchor = self._typography_anchor_px(lock.get('typography', {}).get('body', ''))
+        locked_small = anchor is not None and anchor * 0.75 < limits.body_floor_pt
+        blocking = not locked_small and (median < limits.body_floor_pt or below_floor * 2 >= body_total)
+        if blocking:
+            threshold, limit, below = limits.body_floor_pt, 50, below_floor
         else:
-            small_pt, limit_pct, table_pt = 10.0, 45, 9.0
+            # Compare quarter-point advisory bands before export rounding.
+            if mode != 'presentation':
+                body_counts = authored_body
+                median = self._weighted_median_pt(body_counts, body_total)
+            threshold, limit = limits.body_small_pt, limits.body_limit_pct
+            below = sum(n for pt, n in body_counts.items() if pt < threshold)
+            if median >= limits.body_target_pt and below * 100 <= body_total * limit:
+                return
 
-        counts, small_runs = self._record_typography(root, svg_path, table_pt)
+        diagnostics.body_readability_issue(
+            result, blocking=blocking, mode=mode, total=body_total, median=median,
+            target_pt=limits.body_target_pt, threshold_pt=threshold, limit_pct=limit,
+            below_pct=round(below * 100 / body_total, 2),
+        )
+
+    def _check_readability(self, root: ET.Element, svg_path: Path, result: Dict, content: str = '') -> None:
+        """Check prose separately from page-wide density and table labels."""
+        mode = self._readability_mode(svg_path, root)
+        reading = mode in {'text', 'handout'}
+        limits = _READING_LIMITS['text' if reading else mode]
+        small_pt, limit_pct, table_pt = limits.small_pt, limits.limit_pct, limits.table_pt
+        counts, body_counts, authored_body, small_runs = self._record_typography(root, svg_path, table_pt, content)
+        self._check_body_readability(body_counts, authored_body, svg_path, result, mode, limits)
         total = sum(counts.values())
         small = sum(count for pt, count in counts.items() if pt < small_pt)
         if small * 100 > total * limit_pct:
@@ -7604,9 +7834,13 @@ class SVGQualityChecker:
                 rule='readability_small_text_ratio', repair_kind='layout_decision',
                 metrics=dict(
                     consumption_mode=mode, small_threshold_pt=small_pt, small_char_ratio_pct=ratio,
-                    limit_pct=limit_pct, median_pt=self._weighted_median_pt(counts, total), min_pt=min(counts),
+                    limit_pct=limit_pct, median_pt=round(self._weighted_median_pt(counts, total), 2),
+                    min_pt=min(counts),
                 ),
-                fix_hint='Enlarge body copy, rebalance layout, or tighten wording (1280x720 SVG px = 0.75 pt). Ignore only for intentional dense reference pages.',
+                fix_hint=(
+                    'Enlarge text, rebalance layout, or tighten wording (1280x720 SVG px = 0.75 pt).'
+                    + (' Ignore only for intentional dense reference pages.' if reading else '')
+                ),
             )
         for table, runs in small_runs.items():
             diagnostics.record(
@@ -7616,7 +7850,10 @@ class SVGQualityChecker:
                 rule='native_table_small_font', repair_kind='layout_decision',
                 element_id=table.get('id'), group_id=table.get('id') if _local_name(table) == 'g' else None,
                 metrics=dict(consumption_mode=mode, min_pt=min(runs), threshold_pt=table_pt, small_runs=len(runs)),
-                fix_hint='Enlarge table text, widen columns, or shorten cell copy. Ignore only for intentional dense reference tables.',
+                fix_hint=(
+                    'Enlarge table text, widen columns, or shorten cell copy.'
+                    + (' Ignore only for intentional dense reference tables.' if reading else '')
+                ),
             )
 
     @staticmethod
@@ -7819,28 +8056,15 @@ class SVGQualityChecker:
                 first_visual_seen = True
 
     def _record_craft_page(self, root: ET.Element, svg_path: Path) -> None:
-        """Record lightweight per-slide visual-craft signals for deck-level checks."""
+        """Record reading mode and table coverage for the deck-level check."""
         canvas = _parse_viewbox_values(root.get('viewBox', ''))
         vw = canvas[2] if canvas and canvas[2] > 0 else 1280.0
         vh = canvas[3] if canvas and canvas[3] > 0 else 720.0
         mode = self._readability_mode(svg_path, root)
         has_table = False
         dominant_table = False
-        has_image = False
-        gradients = 0
-        filters = 0
-        patterns = 0
         for elem in root.iter():
-            tag = _local_name(elem)
-            if tag in {'linearGradient', 'radialGradient'}:
-                gradients += 1
-            elif tag == 'filter':
-                filters += 1
-            elif tag == 'pattern':
-                patterns += 1
-            elif tag == 'image':
-                has_image = True
-            elif elem.get('data-pptx-replace-with') == 'table':
+            if elem.get('data-pptx-replace-with') == 'table':
                 has_table = True
                 tw = th = None
                 raw_w, raw_h = elem.get('data-pptx-width'), elem.get('data-pptx-height')
@@ -7868,18 +8092,13 @@ class SVGQualityChecker:
                 if tw is not None and th is not None and tw >= 0.65 * vw and th >= 0.36 * vh:
                     dominant_table = True
         self._craft_pages.append({
-            'file': svg_path.name,
             'mode': mode,
             'has_table': has_table,
             'dominant_table': dominant_table,
-            'has_image': has_image,
-            'gradients': gradients,
-            'filters': filters,
-            'patterns': patterns,
         })
 
     def _check_deck_visual_craft(self) -> None:
-        """Emit deck-level advisory warnings for spreadsheet dumps or flat zero-depth decks."""
+        """Warn about table overuse in presentation decks."""
         if self.template_mode or self.partial_roster or len(self._craft_pages) < 6:
             return
         total = len(self._craft_pages)
@@ -7894,17 +8113,6 @@ class SVGQualityChecker:
                     f'{table_pages}/{total} slides contain tables ({dominant_tables} full-width table slide(s)); '
                     'limit full-page tables to 1-2 slides and convert multi-region, process, or quantitative slides into '
                     'geo_map.py maps, diagrams, or charts.',
-                ))
-        if total >= 8:
-            image_pages = sum(1 for p in self._craft_pages if p['has_image'])
-            total_depth = sum(p['gradients'] + p['filters'] + p['patterns'] for p in self._craft_pages)
-            if image_pages == 0 and total_depth == 0:
-                self._visual_craft_issues.append((
-                    'warning',
-                    'deck_flat_visual_craft',
-                    f'{total}-slide non-photo deck uses zero gradients, shadows/glows, or patterns; '
-                    'add surface depth (s.background(), drop_shadow/glow, subtle patterns) and bespoke focal visuals '
-                    'so covers and key spreads do not read like flat text/spreadsheets.',
                 ))
 
     def _prototype_drift_allowances(
@@ -7941,31 +8149,29 @@ class SVGQualityChecker:
         sizes = set(self._effective_text_size_counts(prototype_root))
         return colors, fonts, sizes
 
+    @staticmethod
+    def _typography_anchor_px(raw_value: str) -> float | None:
+        """Accept only positive finite unitless sizes declared in the lock."""
+        value = raw_value.strip()
+        if not re.fullmatch(r'(?:[0-9]+(?:\.[0-9]+)?|\.[0-9]+)', value):
+            return None
+        anchor = float(value)
+        return anchor if math.isfinite(anchor) and anchor > 0 else None
+
     def _declared_typography_size_anchors(
         self,
         lock: Dict,
     ) -> Tuple[Dict, set[str], List[float], List[str]]:
         """Return valid declared size anchors and malformed lock rows."""
         typography = lock.get('typography', {})
-        positive_numeric_re = re.compile(
-            r'^(?=.*[1-9])(?:[0-9]+(?:\.[0-9]+)?|\.[0-9]+)$'
-        )
         locked_sizes: set[str] = set()
         anchor_sizes: List[float] = []
         invalid_sizes: List[str] = []
         for key, raw_value in typography.items():
             if key == 'font_family' or key.endswith('_family'):
                 continue
-            value = raw_value.strip()
-            if positive_numeric_re.fullmatch(value) is None:
-                invalid_sizes.append(f"{key}: {raw_value}")
-                continue
-            try:
-                anchor = float(value)
-            except (TypeError, ValueError):
-                invalid_sizes.append(f"{key}: {raw_value}")
-                continue
-            if not math.isfinite(anchor) or anchor <= 0:
+            anchor = self._typography_anchor_px(raw_value)
+            if anchor is None:
                 invalid_sizes.append(f"{key}: {raw_value}")
                 continue
             locked_sizes.add(self._canonical_font_size_key(anchor))
@@ -11459,22 +11665,19 @@ class SVGQualityChecker:
             if info_items:
                 print(f"   {' | '.join(info_items)}")
 
-        # Display errors
+        # Diagnostics preserve error-first ordering and the complete warning set.
         shown = set()
         for finding in result['diagnostics']:
-            if finding['severity'] != 'error':
-                continue
-            print(f"   [ERROR] {finding['message']}")
+            if finding['severity'] == 'error':
+                print(f"   [ERROR] {finding['message']}")
+            else:
+                print(f"   [WARN] {finding['message']}")
+                if finding['rule'] != 'readability_body_small_text':
+                    continue
             line = diagnostics.repair_line(finding)
             if line not in shown:
                 print(f"     {line}")
                 shown.add(line)
-
-        # Display the complete warning set from this run. The generation
-        # workflow reviews all findings before one consolidated repair pass.
-        if result['warnings']:
-            for warning in result['warnings']:
-                print(f"   [WARN] {warning}")
 
         print()
 

@@ -35,11 +35,12 @@ if str(_SCRIPTS_DIR) not in sys.path:
     sys.path.insert(0, str(_SCRIPTS_DIR))
 
 from diagram_layout.colors import _luminance  # noqa: E402
-from pptx_to_svg.preset_authoring import validate_authored_preset_tree  # noqa: E402
+from pptx_to_svg.preset_authoring import connector_target, validate_authored_preset_tree  # noqa: E402
 from svg_draft import Draft  # noqa: E402
 from svg_quality.checker import SVGQualityChecker  # noqa: E402
 from svg_slide import Grid, Rect, Slide  # noqa: E402
 from svg_to_pptx.animation_config import build_scaffold  # noqa: E402
+from svg_to_pptx.drawingml.connectors import resolve_connector_targets  # noqa: E402
 from svg_to_pptx.drawingml.converter import convert_svg_to_slide_shapes  # noqa: E402
 from svg_to_pptx.semantic_markers import STRUCTURAL_ROLES  # noqa: E402
 from svg_write_guard import SvgWriteConflict, guarded_svg_batch, guarded_svg_replace  # noqa: E402
@@ -548,6 +549,63 @@ class PageTests(unittest.TestCase):
         bottom = self.slide.group("formula").text(50, 31.7, 240, leading=1.0, spans=spans)
         self.assertEqual(31.7 + metrics["height"], bottom)
 
+    def test_valign_centers_ink_and_returns_the_full_placed_bottom(self) -> None:
+        cases = [
+            ("middle", "Label", 300, dict(size=22)),
+            ("center", "One two three four five", 100, dict(size=19, leading=1.4)),
+            ("middle", "", 300, dict(size=20, spans=[("A", {"size": 34}), ("\nB", {})])),
+        ]
+        for index, (valign, content, width, style) in enumerate(cases):
+            with self.subTest(valign=valign, content=content):
+                band = Rect(50 + 400 * index, 100, 350, 200)
+                g = self.slide.group(f"band-{index}")
+                g.rect(*band, fill="#FFFFFF")
+                metrics = self.slide.measure_text(content, width, **style)
+                bottom = g.text(band.cx, 10, width, content, align="middle", valign=valign,
+                                container=tuple(band), **style)
+                text = ET.fromstring(self.slide.render())[-1][-1]
+                baseline = float(text.get("y"))
+                top = baseline - metrics["ascent"]
+                last = baseline + sum(float(row.get("dy")) for row in text)
+                self.assertAlmostEqual((top + last + 0.10 * style["size"]) / 2, band.cy)
+                self.assertAlmostEqual(bottom, last + metrics["descent"])
+                self.assertEqual(text.get("text-anchor"), "middle")
+        self.check_page()
+
+    def test_valign_band_precedence_clamping_and_default_top(self) -> None:
+        g = self.slide.group("labels")
+        card = Rect(60, 80, 260, 260)
+        for index, (options, top) in enumerate([
+            ({}, 100), (dict(valign="top", box_h=1), 100),
+            (dict(valign="middle", box_h=60), 120.5),
+            (dict(valign="bottom", box_h=60), 136),
+            (dict(valign="bottom", container=card), 316),
+            (dict(valign="middle", container=card, box_h=26), 102),
+            (dict(valign="middle", box_h=12), 100),
+        ]):
+            with self.subTest(options=options):
+                bottom = g.text(80, 100, 200, "Label", **options)
+                text = ET.fromstring(self.slide.render())[-1][index]
+                self.assertEqual(float(text.get("y")), top + 17)
+                self.assertEqual(bottom, top + 24)
+
+    def test_valign_rejects_bad_inputs_and_preserves_container_checks(self) -> None:
+        g = self.slide.group("label")
+        g.rect(40, 100, 200, 20, fill="#FFFFFF")
+        before = self.slide.render()
+        for options in [dict(valign="baseline"), *(dict(box_h=h) for h in (0, -1, True, math.nan, math.inf))]:
+            with self.subTest(options=options), self.assertRaises(ValueError):
+                g.text(60, 100, 100, "Label", **options)
+        for valign in ("middle", "center", "bottom"):
+            with self.subTest(valign=valign):
+                with self.assertRaisesRegex(ValueError, "requires box_h or container"):
+                    g.text(60, 100, 100, "Label", valign=valign)
+                with self.assertRaisesRegex(ValueError, "bottom overflow 4.00px"):
+                    g.text(60, 100, 100, "Label", valign=valign, container=(40, 100, 200, 20))
+                with self.assertRaisesRegex(ValueError, "bottom overflow"):
+                    g.text(60, 100, 100, "Label", valign=valign, container=(40, 100, 200, 40), box_h=80)
+        self.assertEqual(self.slide.render(), before)
+
     def test_container_rejects_wrapped_copy_before_expanding_group_bounds(self) -> None:
         group = self.slide.group("insight")
         card = Rect(786, 516, 430, 68)
@@ -966,7 +1024,7 @@ class PageTests(unittest.TestCase):
             "surface": "#F5F2EB", "border": "#D5CEC1",
             "text": "#1A1917", "secondary_text": "#55524B",
             "accent": "#22778A", "connector": "#22778A",
-            "title_size": 20, "body_size": 15,
+            "title_size": 24, "body_size": 20,
         }
         self.slide.diagram("steps", {
             "kind": "sequence", "item_style": "card", "connector": "arrow",
@@ -1431,24 +1489,36 @@ class PageTests(unittest.TestCase):
         self.assertIn("title_size=24,body_size=18", card)
         for anchor in ("Georgia", "card = Rect(", 'item_style="card"'):
             self.assertNotIn(anchor, card)
-        for word in ("scripts/{build_slides,deck_common,slides_*}.py", 'role="footer"', "g.subgroup(",
-                     '"font":', '"fill":grad', "path(join=", "Rect", "Grid", "Slide", "Group",
-                     "top-of-box", "bottom_y", "text(", "photo(",
-                     "glow(", "pattern(", "ring(", "arc(", "marker_end=", "dash=", "rotate=", "filter=shadow",
+        self.assertIn("scripts/{build_slides,deck_common,slide_NN}.py", card.splitlines()[0])
+        for word in ('role="footer"', "g.subgroup(", '"font":', '"fill":grad', "g.path(", "Rect", "Grid", "Slide",
+                     "Group", "top-of-box", 'valign="middle"', "box_h=", "bottom_y", "text(", "spans=",
+                     "bg_photo(", "g.photo(", "rule(",
+                     "linear_gradient(", "radial_gradient(", "drop_shadow(", "glow(", "pattern(", 'bg="none"',
+                     "ring(", "arc(", "g.line(", "marker_end=", "dash=", "rotate=", "filter=shadow", "rx=",
+                     "connector(", "native_object(", "diagram(", "word_cloud",
                      "picture_text(", "scrim(", "preset(", "boolean(", "chart(", "table(", "mermaid(",
                      "component(", "icon(", "formula(", "measure_text(", "container=", "save(", "force=True",
                      "picture_fill(", "preset_layout(", "background(", "g.rect(", 'id="src"', "pivot=",
                      "alt=", "href=", "piece_fills=", "exclude_cutters=", "params=", "plot_area("):
             self.assertIn(word, card)
-        compile(card, "describe", "exec")
+        Image.new("RGB", (320, 180), "#184960").save(self.images / "lake.jpg")
         build = self.project / "scripts" / "build_slides.py"
         build.parent.mkdir()
-        build.write_text(card.split("s = Slide(", 1)[0] + "print(project)\n", encoding="utf-8")
+        build.write_text(card + "print(project)\n", encoding="utf-8")
         result = subprocess.run(
             [sys.executable, "-E", build], cwd=self.project.parent, capture_output=True, encoding="utf-8",
         )
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(Path(result.stdout.strip()), self.project.resolve())
+        root = ET.parse(self.page).getroot()
+        self.assertIsNotNone(root.find(".//{*}path[@stroke-linejoin='round']"))
+        targets = resolve_connector_targets(root)
+        self.assertEqual(targets["dst"].get("data-pptx-prst"), "snip2DiagRect")
+        wire = root.find(".//{*}g/{*}g[@data-pptx-prst='bentConnector3']")
+        self.assertIsNotNone(wire)
+        self.assertEqual(connector_target(wire.attrib, "start"), ("src", 3))
+        self.assertEqual(connector_target(wire.attrib, "end"), ("dst", 1))
+        self.assertIsNotNone(wire.find("./{*}path[@marker-end]"))
 
 
 class SlideHashSyncTests(unittest.TestCase):
