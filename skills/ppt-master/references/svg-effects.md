@@ -133,12 +133,20 @@ All SVG path commands, `<polygon>`, and `<polyline>` export cleanly (arcs `Appro
 
 ---
 
+### Native picture treatments
+
+**PowerPoint enhancements** — Start with the cross-renderer options in [`executor-base.md`](./executor-base.md) §1.3. LibreOffice may omit picture depth, reflections or soft edges and show curved type as straight. Keep the flat layout balanced and the copy legible without relying on a reflection to fill empty space. Check the native result in PowerPoint before removing an effect based on the preview.
+
+Use `g.photo(..., effects={"camera":"perspectiveLeft", "reflection":.22})` for an editable Office exhibit. On `g.photos`, pass one dictionary or `None` per window. Use opposing `perspectiveLeft` / `perspectiveRight` for side views. Keep verification material flat. Reflection sets the fraction fading to zero. Set `yaw` in degrees between -90 and 90, excluding the endpoints. `soft_edge`, `inner_shadow`, `depth` and `bevel` use canvas units. Keep SVG filters separate.
+
+Use `g.text(..., align="middle", box_h=110, warp="textArchUp")` or `textArchDown` with one line, one text run and top alignment. The SVG shows straight text. Check the exported curve for legibility and clearance.
+
 ### 6.12 Unsupported Effects and Native-Safe Alternatives
 
 | Unsupported (Bake-required) | Native-safe alternative |
 |---|---|
 | Source/backdrop blur, `feTurbulence`, `feColorMatrix`, `feDisplacementMap` | Use a prepared bitmap for actual pixel changes. Native shadow and glow affect the silhouette only |
-| Inner shadow, soft edge, reflection | Explicit inset/highlight shapes or baked bitmap |
+| Inner shadow, soft edge, reflection on non-picture SVG artwork | Explicit inset/highlight shapes or baked bitmap |
 | `<mask>`, blend modes, knockouts | Direct geometry, `<clipPath>` on `<image>`, Boolean `subtract`, or bake |
 | Unannotated `<pattern>` / `patternTransform` | [`native-data-interface.md`](./native-data-interface.md) preset pattern, supported geometry, or bake |
 | Skew / shear matrix | Pre-transformed path coordinates; bake text/image |
