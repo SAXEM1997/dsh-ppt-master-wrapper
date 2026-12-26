@@ -129,6 +129,36 @@ test('selected: 字符串路径命中且在工作区内 → 可见；界外 → 
   assert.equal(handle.when({ agent: agent('a3') }), false, '无 cwd fail-closed');
 });
 
+test('selected: 0.4.0 工作区实体（无 path，经 environments.mainDirectory）⇒ 首步同步命中', () => {
+  // DSH 0.4.0 起 Workspace.path 移除：路径在 defaultEnvironmentId 指向的 environment 里。
+  const workspaces = [{ id: 'w1', defaultEnvironmentId: 'e1', title: 'A', sessionIds: [] }];
+  const registry = {
+    list() { return workspaces; },
+    environments: {
+      mainDirectory(id) {
+        if (id !== 'e1') throw new Error('unknown environment');
+        return '/repo/a';
+      },
+    },
+  };
+  const handle = mountToolScope(makeCtx({ registry }).ctx, {
+    scopeConfig: { mode: 'selected', workspaceIds: ['w1'] },
+  });
+  assert.equal(handle.when({ agent: agent('a1', '/repo/a') }), true, '不经异步精化即命中');
+  assert.equal(handle.when({ agent: agent('a2', '/repo/b') }), false);
+});
+
+test('selected: 0.4.0 实体缺 path 且 environments 查不到 ⇒ fail-closed、不抛', () => {
+  const registry = {
+    list() { return [{ id: 'w1', defaultEnvironmentId: 'e-missing', sessionIds: [] }]; },
+    environments: { mainDirectory() { throw new Error('unknown environment'); } },
+  };
+  const handle = mountToolScope(makeCtx({ registry }).ctx, {
+    scopeConfig: { mode: 'selected', workspaceIds: ['w1'] },
+  });
+  assert.equal(handle.when({ agent: agent('a1', '/repo/a') }), false);
+});
+
 test('selected: 路径相等但工作区不在名单 → 不可见（isVisible 严格序）', () => {
   const workspaces = [{ id: 'w1', path: '/repo/a', sessionIds: [] }];
   const { ctx } = makeCtx({ registry: makeRegistry({ workspaces }).registry });

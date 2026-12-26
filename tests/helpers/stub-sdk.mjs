@@ -188,7 +188,7 @@ export const COSMOKIT_ORDER_GUARD = [
  *
  * 幂等：先整树 rm 再建（重复构造同一目录不留旧文件）。knob 集与 compat.test.mjs
  * 原内联 makeStubSdk 逐字一致（bundledRank/omitBundledRankExport/superpowers/
- * superpowersRank/rejectBareTools/schemasteryCosmokit/whenCapable/omit）。
+ * superpowersRank/rejectBareTools/schemasteryCosmokit/whenCapable/systemPromptConfig/omit）。
  *
  * @param {string} modules 目标 node_modules 绝对或相对路径。
  * @param {object} [options] 同 makeStubSdk 的 knobs。
@@ -212,6 +212,10 @@ export async function buildStubSdk(modules, {
   // `whenCapable: false` 用于钉住「两代都没有 ⇒ apply fail-loud」的负向形态。
   toolsApi = 'when',
   whenCapable = true,
+  // SystemPrompt 配置形态（DSH 0.4.0 起 config 叶子是 `.volatile()` 包装、构造期调
+  // `.get()`）：'plain'（默认）＝ 0.3.x 形态，无 `Config`、`{}` 可用；'volatile' ＝ 0.4.0
+  // 形态，带 `Config()` 且构造器要求经 Config 校验的 config（裸 `{}` 会抛 `.get` 错）。
+  systemPromptConfig = 'plain',
   omit = [],
 } = {}) {
   // 病态路径守卫（Gate 3 P3-2）：本函数对目标**先 rm 再建**（幂等语义），必须在动手前
@@ -346,8 +350,29 @@ export async function buildStubSdk(modules, {
   await pkg('@deepseek-ai/dsh-system-prompt', 'index.mjs', {
     'index.mjs': [
       'export class SystemPrompt {',
+      ...(systemPromptConfig === 'volatile'
+        ? [
+            '  static Config(config = {}) {',
+            '    const wrap = (value) => ({ get: () => value });',
+            '    return {',
+            '      includeHarnessIdentity: wrap(config.includeHarnessIdentity ?? true),',
+            '      includeRuntimeContext: wrap(config.includeRuntimeContext ?? true),',
+            '      personaPrefix: wrap(config.personaPrefix ?? ""),',
+            '      personaSuffix: wrap(config.personaSuffix ?? ""),',
+            '      toolOrder: wrap(config.toolOrder),',
+            '    };',
+            '  }',
+          ]
+        : []),
       '  constructor(ctx, config) {',
       '    if (config === undefined) throw new TypeError("stub: SystemPrompt 需要 config 对象（真实 SDK 同款要求）");',
+      ...(systemPromptConfig === 'volatile'
+        ? [
+            '    if (typeof config.includeHarnessIdentity?.get !== "function") {',
+            '      throw new TypeError("stub: SystemPrompt 0.4 形态要求经 Config 校验的 config（构造期调 .get()）");',
+            '    }',
+          ]
+        : []),
       '    ctx.systemPrompt = this;',
       '  }',
       '  tools() {}',

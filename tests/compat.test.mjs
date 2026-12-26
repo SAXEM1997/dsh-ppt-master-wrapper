@@ -489,6 +489,26 @@ test('runCompatCheck: 0.3.0 世代（include + getAll(scope)）⇒ §7.7⑦ 走 
   }
 });
 
+test('runCompatCheck: 0.4.0 世代（SystemPrompt 配置经 Config 校验）⇒ 挂载探针不得裸传 {}', async () => {
+  // DSH 0.4.0 起 SystemPrompt 的 config 叶子是 `.volatile()` 包装、构造期直接调 `.get()`；
+  // compat 手工 new SystemPrompt 时必须先过 `SystemPrompt.Config({})`，否则 0.4.0 上误报
+  // "Cannot read properties of undefined (reading 'get')"。stub 的 'volatile' 形态复刻该契约。
+  const [sdk, fixture] = await Promise.all([
+    makeStubSdk({ toolsApi: 'include', systemPromptConfig: 'volatile' }),
+    makePositiveFixture(),
+  ]);
+  try {
+    const result = await runCompatCheck({
+      dshModules: sdk.modules,
+      skillRoots: [fixture.root],
+      env: {},
+    });
+    assert.deepEqual(result.problems, [], `不得有问题项: ${result.problems.join(' | ')}`);
+  } finally {
+    await Promise.all([sdk.cleanup(), fixture.cleanup()]);
+  }
+});
+
 test('runCompatCheck: 两代可见范围契约都缺席 ⇒ §7.7⑦ 报 problem（不得静默放行）', async () => {
   const [sdk, fixture] = await Promise.all([
     makeStubSdk({ whenCapable: false }),

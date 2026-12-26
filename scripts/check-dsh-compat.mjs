@@ -771,10 +771,19 @@ export async function runCompatCheck(options = {}) {
   const { SkillRegistry, BUNDLED_SKILL_RANK } = entries['@deepseek-ai/dsh-skill'].module;
   const { ToolRuntime, defineTool } = entries['@deepseek-ai/dsh-tools'].module;
 
-  /** 挂载一套独立服务（fresh Context；SystemPrompt 先于 ToolRuntime——构造依赖）。 */
+  /**
+   * 挂载一套独立服务（fresh Context；SystemPrompt 先于 ToolRuntime——构造依赖）。
+   *
+   * SystemPrompt 的 config 必须过它自己的 schema：0.4.0 起 `includeHarnessIdentity` /
+   * `includeRuntimeContext` / `toolOrder` 等字段是 `.volatile()` 叶子，构造期直接调
+   * `.get()`；裸 `{}` 会在 0.4.0 上抛 `Cannot read properties of undefined (reading 'get')`。
+   * 真实宿主经 cordis loader 校验 config，这里手工 new 时须自己走一遍 `Config({})`；
+   * stub 替身没有 `Config` 时退回 `{}`（stub 的构造器只要求 config 存在）。
+   */
   const mount = ({ withSkills = true } = {}) => {
     const ctx = new Context();
-    new SystemPrompt(ctx, {});
+    const systemPromptConfig = typeof SystemPrompt.Config === 'function' ? SystemPrompt.Config({}) : {};
+    new SystemPrompt(ctx, systemPromptConfig);
     new ToolRuntime(ctx);
     if (withSkills) new SkillRegistry(ctx);
     return ctx;
