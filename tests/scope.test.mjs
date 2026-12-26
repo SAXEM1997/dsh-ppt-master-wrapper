@@ -173,6 +173,25 @@ test('readWorkspaces: 归一化注册表项，丢弃无 id 的项', () => {
   assert.equal(scope.readWorkspaces('nope').length, 0);
 });
 
+test('readWorkspaces: pathOf 兜底（0.4.0 工作区无 path，经 environments.mainDirectory 补出）', () => {
+  const list = scope.readWorkspaces(
+    [
+      { id: 'w1', title: 'T', sessionIds: ['s1'] },
+      { id: 'w2', path: '/explicit', sessionIds: [] },
+      { id: 'w3', sessionIds: [] },
+    ],
+    (raw) => {
+      if (raw.id === 'w1') return '  /from-env  ';
+      if (raw.id === 'w2') return '/should-not-be-used';
+      if (raw.id === 'w3') throw new Error('env lookup failed');
+      return undefined;
+    },
+  );
+  assert.equal(list[0].path, '/from-env', 'pathOf 的返回值同样过 usableText（trim）');
+  assert.equal(list[1].path, '/explicit', 'raw.path 在场时不调用 pathOf');
+  assert.equal('path' in list[2], false, 'pathOf 抛错 ⇒ 按取不到路径处理，不向外抛');
+});
+
 // ─── 同步首判 resolveNow（design §5.4，给 agent/created 的窗口用）───
 
 const WORKSPACES = scope.readWorkspaces([

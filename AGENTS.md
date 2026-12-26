@@ -85,6 +85,14 @@
     `include` 注册表；缓存/节流/代际/fail-closed 语义不因世代而异。
   - `when` 里不要 `await`：异步精化（`judgeAgent` + `resolveByPath`）只排到后台，本步按
     不可见处理。
+- **宿主 0.4.0 的 workspace 存储域 v3**（实测 `0.4.0-rc.1`）：`Workspace.path` /
+  `Workspace.status()` 已移除，工作区持有 `defaultEnvironmentId`，路径在
+  `ctx.workspaceRegistry.environments.mainDirectory(id)`（`resolveByPath` 与同步 `list()`
+  仍在）。`lib/scope-host.js` 的 `readRegistry()` 在实体无 `path` 时经该接口补出
+  （`readWorkspaces(list, pathOf)` 的可选兜底参数）；0.3.x 实体仍直接带 `path`。
+  `check-dsh-compat` 手工构造 `SystemPrompt` 须传 `SystemPrompt.Config({})`——0.4.0 起
+  config 叶子是 `.volatile()` 包装、构造期调 `.get()`（宿主 loader 会校验 config，
+  插件运行期不涉及该服务）。
 - **schemastery 受控解析**：`index.js` 在模块加载期**先裸导入**
   `import('@deepseek-ai/schemastery')`——装好的插件由 Node 从 profile 的 `node_modules`
   解析（与官方插件、与 `@wenaixi/dsh-ponytail` 同一条路径），**零环境变量依赖**；未命中才
@@ -115,8 +123,8 @@
 
 | 命令 | 用途 | 基线 |
 |---|---|---|
-| `node --test tests/*.test.mjs` | 全套（目录参数在 Node 22 失效，必须 glob） | 811 tests / 809 pass / 0 fail / 2 skip（无宿主 SDK、以默认 stub 树补齐依赖时；CI 即此形态——skip 判据是 stub 未导出 assertSupportedJsonSchema）。**本机直接跑（不注入 stub 树）当前红 11 条**（总数降到 739：`apply` / `verify-plugin` 两个文件级失败，其用例未计入），签名是 `@deepseek-ai/schemastery 未能解析：裸导入未命中（ERR_MODULE_NOT_FOUND），宿主 node_modules 定位链四级均未命中`——在 main 的干净 worktree 上同样红，属环境问题，见下方 compat 行。**例外**：本机存在 `~/.ppt-master/.env` 时 `setup_deps` 的 `envFileExists` 用例会额外红一条（与 SDK 无关，CI 无该文件） |
-| `node scripts/check-dsh-compat.mjs` | 对照已装 DSH SDK 的契约检查（§7.7 六项 + §7.7⑦ 工具可见范围**双代**契约：`when` 或 `include`，探到哪代验哪代） | OK、warnings 0。**profile 树缺 peer 依赖时本机会失败**（实测 `dsh-llm` 的 peerDependency `@deepseek-ai/dsh-error` 未提升 ⇒ `SDK 包 @deepseek-ai/dsh-tools 动态导入失败`）；那是环境问题不是回归，改用宿主自带树 `--dsh-modules /npm-global/lib/node_modules/@deepseek-ai/dsh/node_modules`（该树缺 `superpowers-dsh`，故 warnings 1） |
+| `node --test tests/*.test.mjs` | 全套（目录参数在 Node 22 失效，必须 glob） | 815 tests / 813 pass / 0 fail / 2 skip（无宿主 SDK、以默认 stub 树补齐依赖时；CI 即此形态——skip 判据是 stub 未导出 assertSupportedJsonSchema）。**本机直接跑（不注入 stub 树）当前红 11 条**（总数降到 739：`apply` / `verify-plugin` 两个文件级失败，其用例未计入），签名是 `@deepseek-ai/schemastery 未能解析：裸导入未命中（ERR_MODULE_NOT_FOUND），宿主 node_modules 定位链四级均未命中`——在 main 的干净 worktree 上同样红，属环境问题，见下方 compat 行。**例外**：本机存在 `~/.ppt-master/.env` 时 `setup_deps` 的 `envFileExists` 用例会额外红一条（与 SDK 无关，CI 无该文件） |
+| `node scripts/check-dsh-compat.mjs` | 对照已装 DSH SDK 的契约检查（§7.7 六项 + §7.7⑦ 工具可见范围**双代**契约：`when` 或 `include`，探到哪代验哪代；SystemPrompt 挂载经 `Config({})` 校验，0.4.0+ 必需） | OK、warnings 0。**profile 树缺 peer 依赖时本机会失败**（实测 `dsh-llm` 的 peerDependency `@deepseek-ai/dsh-error` 未提升 ⇒ `SDK 包 @deepseek-ai/dsh-tools 动态导入失败`）；那是环境问题不是回归，改用宿主自带树 `--dsh-modules /npm-global/lib/node_modules/@deepseek-ai/dsh/node_modules`（该树缺 `superpowers-dsh`，故 warnings 1） |
 | `node scripts/check-docs.mjs` | 文档表格体检：① 表格体内空行（GitHub/npm 渲染成多张残表）；② 表格行的单元格数多于表头（多出的单元格被静默丢弃）。扫根目录 `*.md` + `docs/**` + `.github/**`。已知漏报：引用块内、表格行省略竖线、列表项内缩进 ≥4 列的真表格；已知边界：HTML 块内、格数不匹配的假表之后的竖线行可能误报 | exit 0（当前干净）；`--root <dir>` 供测试与排障；退出码 0/1/2 |
 | `node scripts/verify-plugin.mjs --upstream .upstream/refs/tags/<ref>@<sha>` | 完整性 + provider/工具面校验 | 需显式 `--upstream`（缺省 fail-loud exit 1） |
 
@@ -129,8 +137,8 @@
   即此两条；`verify-plugin` 不入 CI（第⑥项需真实上游比对树）。
 - **schemastery 前置的红灯形态（实测签名）**：`tests/apply.test.mjs`、
   `tests/verify-plugin.test.mjs` 静态 import 入口——干净机器上**文件级**失败；而
-  `tests/compat.test.mjs` 的 16 处 in-process `runCompatCheck` 走真实动态 import（封不住
-  `process.env`），洁净环境 **41 例中 9 红**，可辨识签名是 `schemastery 定位失败 …
+  `tests/compat.test.mjs` 的 17 处 in-process `runCompatCheck` 走真实动态 import（封不住
+  `process.env`），洁净环境 **42 例中 9 红**，可辨识签名是 `schemastery 定位失败 …
   定位链四级均未命中`；CLI 子进程用例自带 stub 树不受影响。
 - 测试文件地图：`sync-*.test.mjs`（同步脚本纯函数/编排，编排用真实临时 git 仓库）、
   `scope*.test.mjs`（工具可见范围纯逻辑/宿主集成；`scope-registry` 是 0.3 世代的 `include` 适配器）、`client-half.test.mjs`（卡片）、
@@ -206,6 +214,7 @@ publishConfig，须显式 `--registry`）。**上传在 CI 侧做**——本机�
 | `v8.0.2` | 上游同步（规则①）：vendor v8.0.2 逐字节（`refs/tags/v8.0.2@55c6df11c0f2655093904960d2f6692027ae124f`，附注 tag `da087273812b67fdc2ad29c1b4e20533c11904aa`），`lib/client.js` 两常量与 `package.json.version` 联动为 `8.0.2`。结构变化 **0 项**；skills 面 +1 文件 / −0 / 改 28（`+1333/−309`），新增 `scripts/svg_quality/vertical_alignment.py`（`dangling_accent_bar` / `top_heavy_box_content` 两项非阻塞警告），vendor 13218 files。`requirements.txt` **逐字未变** ⇒ `DIST_TO_IMPORT` 19/19 仍成立、本机 venv 无需重建；无新增第三方 import；Python 下限仍 3.10。`SKILL.md` 只改 `metadata.version`，第 2 步 guard 命令未动；`attribution_guard.py`、`workflows/create-template.md` 与 `templates/local/` 约定均未变；`workflows/routing.md` 改 1 行（Guided Mode Stage 2 措辞）。上游要点：Quick Mode 在 P01 前做内部 `design_spec` 规划（不落盘），`preset-shape-vocabulary.md` / `chart-vocabulary.md` / `table-vocabulary.md` / `icons/README.md` 作为常驻能力菜单，≥6 页改为每页一个 Python 模块（`slide_01.py`…`slide_NN.py` + 薄 `build_slides.py`），排版尺度统一（`text` 16–20/18 px、`balanced` 18–22/20 px、`presentation` 24–28/26 px）并新增 body-only 阻塞项 `readability_body_too_small`，`svg_slide.py` 加 `valign` / `box_h` 光学垂直居中，新增两项布局平衡警告。测试仍 811/809（CI 等价 811/809/0/2） |
 | `v8.1.0` | 上游同步（规则①）：vendor v8.1.0 逐字节（`refs/tags/v8.1.0@11f13e3fc85c9367130f9bb0d48e72d5509a1a02`，轻量 tag），`lib/client.js` 两常量与 `package.json.version` 联动为 `8.1.0`。结构变化 **3 项**经人工确认（全为新增）：`scripts/` 一级条目新增 `composition_recall.py` / `layout_bank.py` / `photo_layout.py` / `photo_layout_demo.py`；`templates/` 一级条目新增 `compositions/`；`references/` 一级条目新增 `visual-intent.md`。skills 面 +13 文件 / −0 / 改 36（`+8257/−196`），vendor 13231 files。`requirements.txt` **逐字未变** ⇒ `DIST_TO_IMPORT` 19/19 仍成立、本机 venv 无需重建；无新增第三方 import（新模块纯标准库）；Python 下限仍 3.10。`SKILL.md` 只改 `metadata.version`，第 2 步 guard 命令未动；`attribution_guard.py`、`workflows/routing.md`、`workflows/create-template.md` 与 `templates/local/` 约定均未变。上游要点：`visual-intent.md` 视觉意图规划契约、内置 753 页构图研究库（business 540 + creative 213）与 `Slide.study()` / `study.photos()`、`layout_bank.py learn` 从 PPTX 学习布局（低价值页过滤、原子写与源保护）、`photo_layout.py` + `g.photos()` / `s.photo_groups()` 13 种多图几何（strip/fan/bow/wave/slant/fold/seam/focus/steps/album/gallery/poster/mosaic）与 `keep=`/`avoid=` 主体保护、`g.photo_view()` + `view.detail()` / `view.variant()`、原生 DrawingML 图片效果（camera 62 预设、bevel、reflection、shadow、inner_shadow、soft_edge、亮度修饰）与弧形标题 `warp`、`quick-verify` 的 `unpreviewed_effects` 回执、多语言字体配对、`image_occlusion.py` 遮挡检查与 PDF 交付校验增强。测试仍 811/809（CI 等价 811/809/0/2） |
 | `v8.2.0` | 上游同步（规则①）：vendor v8.2.0 逐字节（`refs/tags/v8.2.0@bd7643d51b0cdfdc5e9e66297d5b896ce3b6b0dd`，轻量 tag），`lib/client.js` 两常量与 `package.json.version` 联动为 `8.2.0`。结构变化 **2 项**经人工确认：`scripts/` 一级条目新增 `pptx_patterns.py`；`workflows/` 一级条目删除 `edit-native-pptx.md`（迁移为 `workflows/profiles/edit-native-pptx.md`）。skills 面 +13 文件 / −1 文件 / 改 118（`+11318/−2209`），vendor 13243 files。`requirements.txt` **逐字未变** ⇒ `DIST_TO_IMPORT` 19/19 仍成立、本机 venv 无需重建；无新增第三方 import（`pptx_patterns.py` 仅 `math` / `xml.etree` / `svg_draft`）；Python 下限仍 3.10。`SKILL.md` 只改 `metadata.version`，第 2 步 guard 命令未动；`attribution_guard.py`、`workflows/create-template.md` 与 `templates/local/` 约定均未变；`workflows/routing.md` 改为两顶层路线 + profiles（`edit-native-pptx` 降为 Quick-first profile）。上游要点：两顶层路线精简、grant defense 模板、编辑克制与 anti-boxification、Quick Mode 结构化模板保护、PPTX→SVG 往返保真（3D 图片、文本涂色/发光、54 种 DrawingML pattern、阴影/虚线/动画、`clrMapOvr`）、OMML 数学导入与 `\xleftrightarrow`、`svg_slide.py` 接口扩展（`Slide(bg=None)`、`preset(adjust=...)`、`Group.text(italic=...)`、`Group.boolean(filter=...)`）、文本断行与多语言宽度校准、原生图表/表格保真、布局与几何检查、`pptx_delivery_check.py` 交付校验加固（阿拉伯语 RTL PDF、ODP、`quick-verify` 截断标记贯通）。测试仍 811/809（CI 等价 811/809/0/2） |
+| `v8.2.0-r1` | 适配 DSH 0.4.0-rc.1（#154）：`lib/scope.js` 的 `readWorkspaces` 增可选 `pathOf` 兜底参数、`lib/scope-host.js` 的 `readRegistry()` 在 `Workspace.path` 移除后经 `workspaceRegistry.environments.mainDirectory(defaultEnvironmentId)` 补出路径（0.3.x 实体仍读 `path`）；`scripts/check-dsh-compat.mjs` 的 SystemPrompt 挂载探针改传 `SystemPrompt.Config({})`（0.4.0 起 config 叶子为 volatile，裸 `{}` 构造抛 `.get` 错）；stub SDK 增 `systemPromptConfig: 'volatile'` 形态与 1 条 compat 用例，scope/scope-host 各补路径兜底用例；测试 811 → **815**（CI 等价 815/813）。其余契约面核对无变化（dsh-tools / dsh-skill / cordis-plugin-loader / cordis / schemastery / 客户端 configForms·slots·locale·`WorkspaceView.path` / `engines.dsh`）；vendor 13243 files（不变）、skills 面 +0 文件 / −0，vendor 树仍 v8.2.0 逐字节 |
 
 同步退出码：`0` 成功/最新；`1` 用法；`2` 结构变化待人工（🔴 含 skill 目录增删、改名、
 `metadata.version` 缺失）；`3` 完整性门失败；`4` verify 失败（vendor 未触碰）；`5` 网络/
