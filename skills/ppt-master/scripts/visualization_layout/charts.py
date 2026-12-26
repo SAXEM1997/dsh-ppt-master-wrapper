@@ -26,10 +26,12 @@ from diagram_layout.colors import contrast_text, tint_toward
 
 from .geometry import (
     Drawing,
+    circle_hits_box,
     element,
     line_path,
     number_format,
     scale,
+    scale_candidates,
 )
 from .spec import (
     AREAS,
@@ -42,10 +44,60 @@ from .spec import (
     XY,
     LayoutError,
     Visual,
+    native_enabled,
 )
 
 
-def _axes(d, left, other, horizontal, *, end_label=None):
+def _bar_data(v, rows):
+    """Resolve the domain, outside labels in category order and native value format."""
+    unit = v.data.get("unit", "")
+    if v.kind != "stacked_bar_chart":
+        values = [value for row in zip(*rows) for value in row]
+        default = "all" if v.kind in BARS[:2] else "none"
+        if v.data.get("labels", default) == "none":
+            return values, [], None
+        digits, code = number_format(values, unit)
+        return values, [(n, f"{Decimal(str(n)):.{digits}f}{unit}") for n in values], code
+
+    limits, totals = [], []
+    for row in zip(*rows):
+        amounts = [Decimal(str(n)) for n in row]
+        pos = sum(n for n in amounts if n >= 0)
+        neg = sum(n for n in amounts if n < 0)
+        limits.extend((pos, neg))
+        if v.data.get("show_totals"):
+            # Position the net total beyond its stack, with zero on the positive side.
+            total = pos + neg
+            totals.append((float(pos if total >= 0 else neg), total))
+    digits, _ = number_format([total for _, total in totals], unit)
+    return limits, [(end, f"{total:.{digits}f}{unit}") for end, total in totals], None
+
+
+def _horizontal_plot(d, axis, category_width, labels):
+    """Find the widest plot that clears both end ticks and all outside labels."""
+    v, s = d.v, d.v.size
+    gutter = category_width + s
+    left = {max(gutter, d.width(axis.labels[0]) / 2): 0}
+    right = {v.width - d.width(axis.labels[-1]) / 2 - s: 1}
+    for end, text in labels:
+        # For equal widths only the outermost endpoint can limit the plot.
+        fraction = axis.fraction(end)
+        reach = d.width(text, bold=True) + 0.5 * s
+        if end < 0:
+            edge = gutter + reach
+            left[edge] = min(left.get(edge, fraction), fraction)
+        else:
+            edge = v.width - reach
+            right[edge] = max(right.get(edge, fraction), fraction)
+
+    # For each pair, a <= margin + f * width and margin + g * width <= b.
+    # Subtract to bound width, then recover the smallest feasible left margin.
+    width = min((b - a) / (g - f) for a, f in left.items() for b, g in right.items() if g > f)
+    margin = max(a - f * width for a, f in left.items())
+    return margin, width
+
+
+def _axes(d, left, other, horizontal, *, bar_labels):
     v, s, data = d.v, d.v.size, d.v.data
     categories = data.get("categories", [])
     scatter = v.kind in (XY, BUBBLE)
@@ -78,15 +130,12 @@ def _axes(d, left, other, horizontal, *, end_label=None):
     if titles:
         d.payload["axis_titles"] = titles
     if horizontal:
-        margin = min(max(map(d.width, categories)), v.width * 0.32)
-        right = max(map(d.width, left.labels)) / 2 + s
-        if data.get("labels", "all") != "none" or data.get("show_totals"):
-            right += s
-        margin += right + s
-        if end_label:
-            right = max(right, d.width(end_label, bold=True) + .75 * s)
+        wrap = min(max(map(d.width, categories)), v.width * 0.32)
+        margin, width = _horizontal_plot(d, left, wrap, bar_labels)
     else:
-        if end_label:
+        if (bar_labels and data.get("unit") in ("%", "％")
+                and left.ticks[0] == 0 and left.ticks[-1] == 100):
+            # Keep labels above the marks without adding another interval to the scale.
             top += s
         # Native Y titles rotate outside the ticks, even with a manual plot.
         margin = max(map(d.width, left.labels)) + (3 * s if primary else s)
@@ -95,9 +144,9 @@ def _axes(d, left, other, horizontal, *, end_label=None):
             right += max(map(d.width, other.labels)) * (0.5 if scatter else 1)
             if scatter:
                 margin = max(margin, d.width(other.labels[0]) / 2 + s)
-    width = v.width - margin - right
-    slot = width / max(1, len(categories))
-    wrap = min(max(map(d.width, categories)), v.width * 0.32) if horizontal else slot - s * 0.45
+        width = v.width - margin - right
+        slot = width / max(1, len(categories))
+        wrap = slot - s * 0.45
     lines = d.categories(categories, wrap, horizontal)
     line_count = max((len(row) for row in lines), default=1)
     if not horizontal:
@@ -151,11 +200,21 @@ def _axes(d, left, other, horizontal, *, end_label=None):
                     d.style["grid_color"] = pale
                 element(grid, "line", **ends, stroke=pale, stroke_width=1,
                         stroke_opacity=1 if "grid" in v.theme else 0.14)
+        # Protect scatter/bubble labels from crossing native autoZero axes even when 0 is not a major tick.
+        if scatter and sc.ticks[0] < 0 < sc.ticks[-1]:
+            f0 = sc.fraction(0)
+            if along_x:
+                px0 = x + f0 * w
+                d.segments.append(((px0, y), (px0, y + h)))
+            else:
+                py0 = y + (1 - f0) * h
+                d.segments.append(((x, py0), (x + w, py0)))
     d.payload["axes"] = axes
 
 
-def _bar_plot(d, series, axis, horizontal, stacked=False):
+def _bar_plot(d, series, axis, horizontal, labels=(), code=None):
     v, s = d.v, d.v.size
+    stacked = v.kind == "stacked_bar_chart"
     count = len(series[0]["values"])
     n = 1 if stacked else len(series)
     slot = (d.h if horizontal else d.w) / count
@@ -167,17 +226,10 @@ def _bar_plot(d, series, axis, horizontal, stacked=False):
                           v.height - d.h + need if horizontal else v.height)
     plot = dict(type="bar" if horizontal else "column", grouping="stacked" if stacked else "clustered",
                 gap_width=gap, overlap=100 if stacked else -12, series=series)
-    show = v.data.get("labels", "all" if v.kind in BARS[:2] else "none") == "all"
-    totals = v.data.get("show_totals", False)
-    rows = list(zip(*(item["values"] for item in series)))
-    unit = v.data.get("unit", "")
-    sums = [sum(Decimal(str(a)) for a in row) for row in rows] if totals else []
-    values = [a for row in rows for a in row]
-    digits, code = number_format(sums or values, unit)
-    if show and n > 1 and not horizontal:
+    if labels and n > 1 and not horizontal:
         # Preserve the 12% separation within each cluster. Borrow space from
         # the category gutter before allowing adjacent labels to touch.
-        widest = max(d.width(f"{Decimal(str(value)):.{digits}f}{unit}", bold=True) for value in values)
+        widest = max(d.width(text, bold=True) for _, text in labels)
         if widest > thickness * 1.12:
             available = slot * 1.12 / (widest + .12 * s) - n - .12 * (n - 1)
             gap = max(36, min(gap, math.floor(100 * available)))
@@ -185,20 +237,25 @@ def _bar_plot(d, series, axis, horizontal, stacked=False):
             plot["gap_width"] = gap
     segments = v.data.get("segment_labels", False)
     if segments:
-        segment_digits, segment_code = number_format(values, unit) if totals else (digits, code)
+        unit = v.data.get("unit", "")
+        values = [n for item in series for n in item["values"]]
+        segment_digits, segment_code = number_format(values, unit)
         series = plot["series"] = [dict(item) for item in series]
-    if show:
+    if code:
         plot["data_labels"] = dict(show_value=True, number_format=code, position="outside_end",
                                    font_size=s, color=v.theme["text"], bold=True)
     group = element(d.root, "g", id=v.key + "-bars")
-    labels = []
 
     def position(value):
         fraction = axis.fraction(value)
         return d.x + fraction * d.w if horizontal else d.y + (1 - fraction) * d.h
 
-    for index, row in enumerate(rows):
+    def midpoint(index, j):
         center = (d.y if horizontal else d.x) + (index + 0.5) * slot
+        return center if stacked else center + (j - (n - 1) / 2) * thickness * 1.12
+
+    rows = zip(*(item["values"] for item in series))
+    for index, row in enumerate(rows):
         pos = neg = 0
         for j, value in enumerate(row):
             start = (pos if value >= 0 else neg) if stacked else 0
@@ -207,8 +264,7 @@ def _bar_plot(d, series, axis, horizontal, stacked=False):
             else:
                 neg += value
             a, b = position(start), position(start + value)
-            mid = center if stacked else center + (j - (n - 1) / 2) * thickness * 1.12
-            cross, length = mid - thickness / 2, abs(a - b)
+            cross, length = midpoint(index, j) - thickness / 2, abs(a - b)
             if value and fmt(length) == "0":
                 raise LayoutError("Bar below SVG precision", v.width * 2, v.height * 2)
             if value:
@@ -226,22 +282,15 @@ def _bar_plot(d, series, axis, horizontal, stacked=False):
                             number_format=segment_code, font_size=s, bold=True, color=color, points=[]))
                         config["points"].append(dict(idx=index, position="center", show_value=True))
                 d.markers.append(box)
-            if show or (totals and j == len(row) - 1):
-                number = sums[index] if totals else Decimal(str(value))
-                if totals:
-                    b = position(pos if number >= 0 else neg)
-                sign = 1 if number >= 0 else -1
-                # Distinguish a stack total from an individual segment label,
-                # including when another category happens to contain that value.
-                text = ("Σ " if totals else "") + f"{number:.{digits}f}{unit}"
-                if horizontal:
-                    cx, cy, anchor = b + sign * s * 0.5, mid, "start" if sign > 0 else "end"
-                else:
-                    cx, cy, anchor = mid, b - sign * s, "middle"
-                labels.append((text, cx, cy, anchor))
     # Test labels against the entire cluster, including later, taller bars.
-    for text, cx, cy, anchor in labels:
-        d.label(group, text, cx, cy, anchor, bold=True, note=totals, color=v.theme["text"])
+    for i, (end, text) in enumerate(labels):
+        mid = midpoint(*divmod(i, n))
+        sign = 1 if end >= 0 else -1
+        if horizontal:
+            cx, cy, anchor = position(end) + sign * s * 0.5, mid, "start" if sign > 0 else "end"
+        else:
+            cx, cy, anchor = mid, position(end) - sign * s, "middle"
+        d.label(group, text, cx, cy, anchor, bold=True, note=stacked, color=v.theme["text"])
     return plot
 
 
@@ -326,37 +375,67 @@ def _scatter(d, series, x_scale, y_scale):
     labels = []
     bubbles = d.v.kind == BUBBLE
     if bubbles:
+        opacity = 0.52
         largest = max(max(row["size"]) for row in series)
         max_radius = min(d.w, d.h) * 0.08
+        # At bubbleScale=100 the LibreOffice preview draws the largest bubble
+        # about a quarter of the short plot dimension across. Use that
+        # footprint for native axis clearance as well as point labels.
+        label_radius = min(d.w, d.h) / 8
+        native = native_enabled(d.v.data)
     for row, color in zip(series, d.colors):
         for i, (a, b) in enumerate(zip(row["x"], row["y"])):
             x, y = d.x + d.w * x_scale.fraction(a), d.y + d.h * (1 - y_scale.fraction(b))
             radius = 5
             if bubbles:
-                radius = max_radius * math.sqrt(row["size"][i] / largest)
+                factor = math.sqrt(row["size"][i] / largest)
+                radius = max_radius * factor
                 if fmt(radius) == "0":
                     raise LayoutError("Bubble below SVG precision", d.v.width * 2, d.v.height * 2)
-                element(group, "circle", cx=x, cy=y, r=radius, fill=color, fill_opacity=0.52,
+                edge = label_radius * factor + 1
+                outer = edge if native else radius + 0.75  # Half of the SVG stroke.
+                if (x - outer < d.v.x - 0.01 or x + outer > d.v.x + d.v.width + 0.01
+                        or y - outer < d.v.y - 0.01 or y + outer > d.v.y + d.v.height + 0.01
+                        or any(circle_hits_box(x, y, outer, b) for b in d.bounds)):
+                    raise LayoutError(
+                        "Bubble overlaps axis labels or exceeds chart bounds; enlarge the chart or adjust the scale",
+                        d.v.width * 1.3, d.v.height * 1.3,
+                    )
+                element(group, "circle", cx=x, cy=y, r=radius, fill=color, fill_opacity=opacity,
                         stroke=color, stroke_width=1.5)
             else:
                 element(group, "circle", cx=x, cy=y, r=radius, fill=color)
-            edge = radius + 1
-            d.markers.append((x - edge, y - edge, 2 * edge, 2 * edge))
+                edge = radius + 1
+            d.circles.append((x, y, edge))
             if "labels" in row:
                 labels.append((row["labels"][i], x, y, edge))
+    label_area = (d.x + 2, d.y + 2, d.w - 4, d.h - 4)
+    nudge = 0.75 * d.v.size
     for name, x, y, edge in labels:
         offset = 0.8 * d.v.size + edge
         gap = edge + 4
-        sides = [(gap, 0, "start"), (-gap, 0, "end")]
-        if x + gap + d.width(name) > d.x + d.w:
-            sides.reverse()
-        for dx, dy, anchor in [*sides, (0, -offset, "middle"), (0, offset, "middle")]:
-            if d.label(group, name, x + dx, y + dy, anchor, note=True, optional=True, color=d.v.theme["text"]):
+        right_first = x + gap + d.width(name) <= d.x + d.w
+        order = ((gap, "start"), (-gap, "end")) if right_first else ((-gap, "end"), (gap, "start"))
+        candidates = [
+            *((dx, 0, anchor) for dx, anchor in order),
+            (0, -offset, "middle"),
+            (0, offset, "middle"),
+            *((dx, dy, anchor) for dx, anchor in order for dy in (-nudge, nudge)),
+            *((dx, dy, anchor) for dx, anchor in order for dy in (-offset, offset)),
+        ]
+        for dx, dy, anchor in candidates:
+            if d.label(group, name, x + dx, y + dy, anchor, note=True, optional=True,
+                       color=d.v.theme["text"], area=label_area):
                 break
         else:
-            raise LayoutError(f"No free label position for {name}", d.v.width * 1.3, d.v.height * 1.3)
+            raise LayoutError(
+                f"No free label position for {name}; shorten labels, reduce nearby points, or enlarge the chart",
+                d.v.width * 1.3, d.v.height * 1.3,
+            )
     if bubbles:
-        return dict(type="bubble", series=[{k: r[k] for k in ("name", "x", "y", "size")} for r in series])
+        return dict(type="bubble", series=[
+            dict(name=r["name"], x=r["x"], y=r["y"], size=r["size"], fill_opacity=opacity) for r in series
+        ])
     return dict(type="scatter", scatter_style="marker",
                 series=[dict(name=r["name"], x=r["x"], y=r["y"]) for r in series])
 
@@ -390,10 +469,11 @@ def chart(v: Visual) -> dict:
     d = Drawing(v, len(series))
     horizontal = kind == BARS[1] or data.get("orientation") == "horizontal"
     secondary = None
+    bar_labels, code = (), None
     if kind in (XY, BUBBLE):
+        xs = [n for r in series for n in r["x"]]
         values = [n for r in series for n in r["y"]]
-        secondary = scale([n for r in series for n in r["x"]], data.get("x_unit", ""),
-                          zero=False, reference=data.get("reference_x"), bubbles=kind == BUBBLE)
+        x_unit = data.get("x_unit", "")
     else:
         d.payload["categories"] = data["categories"]
         rows = [r["values"] for r in series]
@@ -402,23 +482,48 @@ def chart(v: Visual) -> dict:
             secondary = scale(series[1]["values"], data.get("secondary_unit", ""), zero=False)
         if kind == "stacked_area_chart":
             values = [val for row in zip(*rows) for val in accumulate(row)]
-        elif kind == "stacked_bar_chart":
-            values = [sum(max(a, 0) for a in row) for row in zip(*rows)]
-            values += [sum(min(a, 0) for a in row) for row in zip(*rows)]
+        elif kind in BARS:
+            values, bar_labels, code = _bar_data(v, rows)
         else:
             values = [a for row in rows for a in row if a is not None]
     unit = data.get("unit", "")
+    if kind in (XY, BUBBLE):
+        y_scales = scale_candidates(
+            values, unit, zero=False, reference=data.get("reference_y"),
+            bubbles=kind == BUBBLE, bars=False,
+        )
+        x_scales = scale_candidates(
+            xs, x_unit, zero=False, reference=data.get("reference_x"),
+            bubbles=kind == BUBBLE, bars=False,
+        )
+        # Prefer the top-ranked grids, then progressively sparser candidates across
+        # either reference-anchored axis if tight ticks or bubbles collide.
+        pairs = sorted(
+            ((yi, xi) for yi in range(len(y_scales)) for xi in range(len(x_scales))),
+            key=lambda pair: (pair[0] + pair[1], max(pair), pair[0], pair[1]),
+        )
+        first_error: LayoutError | None = None
+        marks = None
+        for yi, xi in pairs:
+            axis, secondary = y_scales[yi], x_scales[xi]
+            try:
+                _axes(d, axis, secondary, horizontal, bar_labels=bar_labels)
+                marks = _scatter(d, series, secondary, axis)
+                break
+            except LayoutError as exc:
+                if first_error is None:
+                    first_error = exc
+                v.group.remove(d.root)
+                d = Drawing(v, len(series))
+        if marks is None:
+            assert first_error is not None
+            raise first_error
+        return {**d.payload, **marks}
     axis = scale(values, unit, zero=kind not in (XY, BUBBLE, "line_chart"),
                  reference=data.get("reference_y"), bubbles=kind == BUBBLE, bars=kind in BARS)
-    end_label = None
-    if (kind in BARS and unit in ("%", "％") and axis.ticks[0] == 0 and axis.ticks[-1] == 100
-            and (data.get("labels", "all" if kind in BARS[:2] else "none") == "all" or data.get("show_totals"))):
-        # Keep labels outside the marks without adding another interval to the scale.
-        digits, _ = number_format(values, unit)
-        end_label = ("Σ " if data.get("show_totals") else "") + f"{max(values):.{digits}f}{unit}"
-    _axes(d, axis, secondary, horizontal, end_label=end_label)
+    _axes(d, axis, secondary, horizontal, bar_labels=bar_labels)
     if kind in BARS:
-        marks = _bar_plot(d, series, axis, horizontal, kind == "stacked_bar_chart")
+        marks = _bar_plot(d, series, axis, horizontal, bar_labels, code)
     elif kind in AREAS:
         marks = _area_plot(d, series, axis, kind == "stacked_area_chart")
     elif kind == DUAL:
@@ -426,8 +531,6 @@ def chart(v: Visual) -> dict:
                    else _bar_plot(d, series[:1], axis, False))
         other = _line_plot(d, series[1:], secondary, 1)
         marks = dict(type="combo", plots=[dict(primary, axis="primary"), dict(other, axis="secondary")])
-    elif kind in (XY, BUBBLE):
-        marks = _scatter(d, series, secondary, axis)
     else:
         marks = _line_plot(d, series, axis)
     return {**d.payload, **marks}
