@@ -145,7 +145,7 @@ Units are literal suffixes without leading or trailing spaces, so a value of 18 
 | `line_chart` | `null` breaks the line. Keep a number in every series. `labels` accepts `end` (default), `all` or `none`. |
 | `area_chart`, `stacked_area_chart` | At least two categories. Stacking requires multiple series. The fill and top stroke share one workbook column per input series. |
 | `dual_axis_line_chart` | Exactly two series. `primary_type` is `column` (default) or `line`. The second is a line with its own right-hand scale, `secondary_title` and `secondary_unit`. |
-| `pie_chart`, `donut_chart` | One strictly positive series. The donut accepts `center`, `center_title` and integer `hole_size` from 10 to 90 percent. |
+| `pie_chart`, `donut_chart` | One strictly positive series. The right-hand legend uses editable category and percentage labels with at least 4.5:1 contrast against `theme.bg`. Set `show_legend: false` to omit both columns and center the plot in the frame in SVG and PowerPoint. The donut accepts `center`, `center_title` and integer `hole_size` from 10 to 90 percent. |
 | `radar_chart` | 3–10 categories, 1–3 nonnegative series on a common scale. Choose `style` from `standard` (default), `markers`, `filled`. Optional `unit`. |
 
 ### ChartEx breakdowns
@@ -197,7 +197,10 @@ comment. Setting `native: true` raises an input error.
 
 `record_table`, `comparison_matrix` and `hierarchical_table` take string
 `headers` and equal-width `rows` of strings or numbers. Use strings to preserve
-display precision. The layout wraps text and aligns numbers to the right.
+display precision. Alignment is uniform within each column. Columns with only
+numeric nonblank body values align right. Mixed, empty and indented label
+columns align left. Header rows do not affect inference. A header spanning
+multiple columns is centered.
 
 - `header_rows` counts all header bands including `headers` (default 1).
   Put additional bands at the start of `rows`. Leave at least one body row.

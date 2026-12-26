@@ -131,6 +131,7 @@ Compose flat editable SVG slides from project-local Python scripts under `<proje
 - Use `g.text_box((x, y, w, h), content, size=...)` for a label inside a rectangle. It centers both axes by default, supports `align` and `valign`, and checks the measured text against the box. With `g.text`, x is the anchor (left, center or right) and y is the top.
 - Size a backplate with `s.measure_text(...)`, or pass `container=Rect(x, y, w, h)` to `g.text(...)` to enforce all four edges before drawing. Both calls reject unbreakable tokens whose unpadded width exceeds the line by more than `max(1px, 5% of width)`.
 - `g.text` defaults to `valign="top"` at `y`. Use `valign="middle"` (alias `"center"`) to center visible ink or `"bottom"` to align the full frame. Both use `box_h` starting at `y`, falling back to the container's vertical span. The returned bottom includes descent.
+- Wrap one or more direct `g.text` or `g.text_box` calls in `with g.accent_bar(x, fill=color, width=3):` to fit a vertical stripe to the estimated visible extent of the placed text. The scope rejects empty or nested bars and rotated or warped text. Run `svg_slide.py describe text` for placement signatures.
 - `s.save(...)` publishes each page atomically and records its SHA-256 digest in `validation/svg_slide_hashes.json` under the project directory write lock; subsequent reruns refuse to overwrite an SVG modified outside `svg_slide.py` unless `force=True` is passed.
 
 ### Intent-led regions and native treatments
@@ -184,7 +185,7 @@ python3 skills/ppt-master/scripts/composition_recall.py --job compare --items 2 
   working-directory files over library names. Pass the returned `catalog` unchanged to `s.study`.
 - Reserve copy space with `--reserve X Y W H` in frame fractions, e.g. `--reserve .34 .70 .32 .22`.
   Matching item counts come first. Overlapping media lower the rank. Check backgrounds, masks and contrast.
-- Add `--aspects 1.778 .75 1.333 .8` to match a known set of image width/height ratios. The query keeps studies whose estimated main picture count matches, ignoring full backgrounds and small ornaments. Within comparable matches it prefers the highest minimum `box_retained`. Each value is the fraction of an original that would fit its rectangle before silhouette clipping. A fractional `--frame` scales the study canvas. Check subjects and reading order visually. `binding.slots` lists picture numbers in input order. For interchangeable peers only, `--reorder` may swap slots to improve the worst crop.
+- Pass positive width/height ratios in reading order, e.g. `--aspects 16:9,.75 4/3 --aspects .8`. Spaces, commas and repeated flags can be mixed. The query keeps studies whose estimated main picture count matches, ignoring full backgrounds and small ornaments. Within comparable matches it prefers the highest minimum `box_retained`. Each value is the fraction of an original that would fit its rectangle before silhouette clipping. A fractional `--frame` scales the study canvas. Check subjects and reading order visually. `binding.slots` lists picture numbers in input order. For interchangeable peers only, `--reorder` may swap slots to improve the worst crop.
 - Each `references[].layout` summarizes principal picture count, proportions, arrangement and the busiest text zones. Use a match directly below. For object-order diagnostics, `composition_recall.py --catalog "catalog.json" --page 4 --frame 0 0 1280 720` returns boxes, projected clips and picture options. New catalogs store a rounded custom contour as `roundRectAxes` only when expanding its coordinates reproduces every original command. `catalog_clips` also reads the original command lists and presets.
 - `--frame` sets the coordinate system for the result. For job suggestions the default `--gap` is 16 in slide units and zero for a frame within the unit square (`--frame 0 0 1 1`). Explicit gaps use the frame units. `--reserve` always uses fractions.
 
@@ -503,15 +504,21 @@ omit source slides:
 }
 ```
 
-`source_slide` is the one-based source presentation index. `svg` defaults to
-that source slide's canonical imported filename, normally `slide_03.svg`, and
-must name one file directly inside `authoring-svg-flat/`. Each output entry
-must use a different SVG filename. To author independent edits from one source
-page, copy its SVG to a new filename and list that filename on the repeated
-entry. The exporter always compares the copy with the baseline regenerated
-from its declared `source_slide`, so source-ref restoration, proxy checks, and
-edit detection remain source-correct. Every extra authoring SVG must appear in
-the plan; an unknown, duplicate, or cross-owned canonical filename fails.
+`source_slide` is the one-based source presentation index (within the source
+slide count); `pages` must be non-empty, and only `source_slide` and optional
+`svg` fields are accepted. `svg` defaults to that source slide's canonical
+imported filename, normally `slide_03.svg`, and must name one file directly
+inside `authoring-svg-flat/`. Each output entry must use a different SVG
+filename. To author independent edits from one source page, copy its SVG to a
+new filename and list that filename on the repeated entry. To build a new page
+on an empty canvas, copy the closest source page under a new filename, list it
+with that `source_slide`, and delete its Slide-local elements except any
+externally linked picture proxies (inherited Master/Layout proxies stay, and
+the page exports as `rebuilt`). The exporter always compares the copy with the
+baseline regenerated from its declared `source_slide`, so source-ref
+restoration, proxy checks, and edit detection remain source-correct. Every
+extra authoring SVG must appear in the plan; an unknown, duplicate, or
+cross-owned canonical filename fails.
 
 Move an object between pages before export with the authoring helper:
 
@@ -520,12 +527,15 @@ python3 scripts/svg_authoring_view.py <authoring-dir> \
   --adopt-object <from.svg>:<element-id> --into <target.svg>
 ```
 
-The helper appends a copy to the target page, removes its source/native restore
-transport, gives colliding ids fresh local names, inlines any source-owned
-`icons/imported/` vector reference, and refreshes the page-plan-aware summary.
-It refuses a source proxy because that atomic object cannot leave its source
-page. Raw cross-page source refs remain invalid and export reports that the page
-contains unknown source refs.
+The helper appends a copy to the target page, materializes its effective
+inherited presentation attributes and ancestor transforms, removes its
+source/native restore transport, gives colliding ids fresh local names,
+inlines any source-owned `icons/imported/` vector reference, and refreshes the
+page-plan-aware summary. It refuses a source proxy because that atomic object
+cannot leave its source page (and on its own page, externally linked picture
+proxies and inherited Master/Layout proxies cannot be deleted). Raw cross-page
+source refs remain invalid and export reports that the page contains unknown
+source refs.
 
 An unchanged planned page keeps the source slide XML and receives its own
 relationship graph. Repeated pages clone notes slides, charts, diagrams,
@@ -560,11 +570,14 @@ inherits its source row from `animations.json` unless that output stem has its
 own row. Canonical pages keep identity notes semantics: a manifest `notes.file`
 must equal `notes/<svg-stem>.md`; deleting that file removes the source notes,
 different bytes override them, and matching bytes remain unchanged. A canonical
-page without source notes treats a present stem-keyed file as an addition. For
-a copied SVG, a present `notes/<svg-stem>.md` overrides its inherited source
-notes and an absent file keeps them. Deleting inherited source notes only on a
-copy is not supported in v1. The same output-stem rule applies to narration
-audio.
+page without source notes treats a present stem-keyed file as an addition. For a copied SVG, a present `notes/<svg-stem>.md` overrides its inherited
+source notes (an empty file strips notes on that copy, though empty notes fail
+TTS preflight), while deleting or omitting the copy's file reverts to
+inheriting source notes. Note that if the canonical source slide's Markdown
+note was edited, `notes_to_audio.py` falls back to that edited workspace note
+for copies without their own file while PPTX export keeps the source package
+note unless overridden — give copies their own note files whenever canonical
+notes change. The same output-stem rule applies to narration audio.
 
 Imported notes Markdown excludes text in author-hidden notes shapes or groups
 and records a `hidden-notes-content` diagnostic. Unchanged round-trip notes
@@ -653,6 +666,13 @@ For new SVGs and templates see [`shared-standards-core.md`](../../references/sha
 §1.5 and the [registry checks](./svg-contract.md#15-authored-native-powerpoint-presets--machine-contract).
 
 ## Native connector bindings
+
+In `svg_slide.py`, give each target an `id` and draw shapes and connectors in either order.
+Use `g.connector("straightConnector1", start_target="a:right", end_target="b:left")`
+or the same call on `Slide`. A named side (`top`, `right`, `bottom`, `left`) snaps bound
+ends to actual sites after rotation. Ties favor the center, then the lowest Office index.
+Supply `x, y, w, h` for a free endpoint or numeric-only bindings, which retain the
+authored frame. The SVG stores numeric indices in either case.
 
 Attach either end to a unique same-slide SVG shape ID and a zero-based Office site.
 For a horizontal link from (200, 140) to (400, 140) between rectangles, run
@@ -1407,7 +1427,7 @@ Behavior:
 - Native mode is strict about unsupported visual SVG elements: if a visual element cannot be represented or safely preserved, export fails with the SVG file, element tag, and position instead of silently dropping content. Dangerous compatibility export first applies the registry in `svg_compatibility.py`; it currently lowers a filter on an otherwise attribute-free one-child group whose child is a supported native filter target. The complete strict preflight then runs normally; every remaining contract, resource, conversion, relationship, or package error still blocks export.
 - In Guided Mode, omitting `--pptx-structure` selects the structure from `spec_lock.md`. Free-design, brand-only, and `template_reuse_scope: style` releases declare `mode: flat`, omit Master/Layout mappings and SVG structure metadata, and materialize one clean project-owned Master plus one Blank Layout from the current lock. Deck/layout templates use `mode: structured` only for `template_reuse_scope: mirror|layout`, with explicit registered `pptx_masters` / `pptx_layouts` sets and one `page_pptx_layouts` assignment per page. Only Layouts listed in `pptx_layouts` register; this may be a subset of installed prototypes. Every page assignment must reference that set. An unused prototype registers only when explicitly listed. Quick Mode registers only Layouts used by its pages. The checker uses the same dependency set for typed chart/table export hints.
 - On structured template routes, every page root repeats Master/Layout keys and picker names. Master/Layout fixed visuals are direct semantic atoms. The only allowed layer `<g>` is a validated compact preset atom ([`pptx-structure-interface.md`](../../references/pptx-structure-interface.md) §2).
-- Every visible direct root `<g>` except a compact helper-authored preset atom requires root-coordinate `data-pptx-bounds`; nested bounds are ignored. The text-free preset atom remains top-level when standalone, uses `data-pptx-frame`, and never carries bounds. Frame/native metadata never replaces bounds on any other group; placeholder bounds also define the slot frame. Overlapping root-module bounding boxes are allowed for layered graphics (recorded as informational `overlapping_root_bounds`); the checker instead blocks per-line visible text collisions exceeding `1px` across non-exempt root modules and severe same-module collisions (structured slots, registered structural-role groups, wholly off-canvas Morph staging groups, and unchanged mirror source geometry are excluded). Checker compares root bounds with `viewBox`, estimable descendant text—including the canonical direct first line plus later positioned tspan form—with its module using DrawingML wrapping headroom, and every estimable visible text carrier directly with the root `viewBox` before that headroom. Images, shapes, paths, `<use>`, effects, and object frames are excluded from module containment. Per side, ≤`1px` is ignored; module overflow ≤`5%` warns and >`5%` fails, while larger page text overflow always fails. Bounds never clip/reflow; unestimable visible text warns. A wholly off-canvas direct-root Morph endpoint may opt out of page containment with `data-pptx-morph-staging="true"`; it still needs valid module bounds, retained Morph uses an explicit pair, and partial overflow remains blocking.
+- Every visible direct root `<g>` except a compact helper-authored preset atom requires root-coordinate `data-pptx-bounds`; nested bounds are ignored. The text-free preset atom remains top-level when standalone, uses `data-pptx-frame`, and never carries bounds. Frame/native metadata never replaces bounds on any other group; placeholder bounds also define the slot frame. Overlapping root-module bounding boxes are allowed for layered graphics (recorded as informational `overlapping_root_bounds`); the checker instead blocks per-line visible text collisions exceeding `1px` across non-exempt root modules and severe same-module collisions including header, footer and page-number text. See [svg-contract.md](./svg-contract.md) §4 for exemptions. Checker compares root bounds with `viewBox`, estimable descendant text—including the canonical direct first line plus later positioned tspan form—with its module using DrawingML wrapping headroom, and every estimable visible text carrier directly with the root `viewBox` before that headroom. Images, shapes, paths, `<use>`, effects, and object frames are excluded from module containment. Per side, ≤`1px` is ignored; module overflow ≤`5%` warns and >`5%` fails, while larger page text overflow always fails. Bounds never clip/reflow; unestimable visible text warns. A wholly off-canvas direct-root Morph endpoint may opt out of page containment with `data-pptx-morph-staging="true"`; it still needs valid module bounds, retained Morph uses an explicit pair, and partial overflow remains blocking.
 - Missing required root bounds fails on final pages/templates and under `--template-mode`; references warn until adapted.
 - On structured template routes, each normal slot is a direct root `<g id>` with semantic type, positive design-zone bounds, and exactly one compatible carrier. Composite `object` slots use explicit proxy binding; zero-slot Layouts are valid. Flat pages keep all SVG objects Slide-local.
 - Flat export maps locked or inferred typography and colors into a clean project-owned theme/Master, removes stock content placeholders and unused built-in Layouts, retains only the standard date/footer/slide-number capability hooks, and keeps one Blank Layout without promoting Slide content. Structured export additionally creates one reusable Layout per declared key and reopens the package to verify the full Presentation → Master → Layout → Slide graph, fixed-object order, placeholder identities/bounds, carrier bindings, hidden proxies, and zero-slot Layouts.
@@ -1559,10 +1579,14 @@ the audit or if the target collides with an input or symlink).
   Adjacent lines splitting one no-wrap figure or its short unit can trigger
   `pdf_figure_wrap`. Inspect the pages and samples in `quick-verify`'s
   `delivery.wraps` against the render. Intentional breaks are excluded.
-  Missing PyMuPDF skips PDF checks with a warning.
+  Missing text remains blocking. For translucent text with positive letter
+  spacing, inspect the rendered line for clipping even if the full text is
+  present in the slide XML. Missing PyMuPDF skips PDF checks with a warning.
 - Optional `--odp` inspects an Impress round-trip `.odp` (`content.xml`, stdlib
   only) for page count alignment, dropped per-slide transitions or animations
-  (`odp_transition_dropped` / `odp_animation_dropped`), and severe effect-count
+  (`odp_transition_dropped` / `odp_animation_dropped`), valid Office 2010+
+  `mc:AlternateContent` extension transitions dropped by LibreOffice
+  (`odp_extension_transition_unpreviewed` advisory), and severe effect-count
   reduction (`odp_animation_count_reduced` advisory).
 
 ## `pptx_preview.py`
@@ -1798,29 +1822,49 @@ The contrast advisory includes opaque decorative plates under text. For filled p
 
 `production_copy` is a non-blocking review of visible copy during canonical authoring. It samples possible editing, speaker and image placement directions in Chinese or English. Confirm that the audience needs the line. Preserve mandated wording, qualifications, source credits and meaningful explanations of editing features.
 
-`cjk_orphan_wrap` also checks a two-line cover title set at 48 px or larger on a 720 px high canvas, scaled by canvas height. Inspect a lone final Han character after four or more characters. Intentional line breaks remain editable.
+The composer and `text_measure.py` try to avoid leaving one or two Han characters on a final line. They can move whole characters across the last automatic break if both lines still fit and the first retains at least 75% of its width. Explicit breaks stay in place. `cjk_orphan_wrap` also checks a two-line cover title set at 48 px or larger on a 720 px high canvas, scaled by canvas height. Inspect a lone final Han character after four or more characters.
+
+`map_callout` reviews opaque circular markers over registered `geo_map.py` images. It flags a pin over earlier text, a pin centered inside another marker and a standalone leader ending more than one local em from all text. Concentric fills and pin-to-pin routes are allowed. Verify the intended location visually.
+
+`shared_slide_jump` flags multiple numbered labels inside a single linked group during canonical authoring. Check the intended destination of each label. A common destination can be intentional.
 
 `image_stretch` flags a measured aspect change above 2% on visible local raster images with explicit stretching during canonical authoring. For a crop it compares the selected source area with the displayed frame. Use cover for a filled window, contain for a whole original, or `photo_view` for an intact detail. This warning is independent of file-size advice and existing no-crop checks.
 
 `image_over_text` flags a visible line where a later raster picture appears to obscure a continuous part of the text. The check samples the transformed raster, including letterboxing, slice crops and nested viewports with a single source contour. It skips masks, other clips, filters and rotated text. Inspect the preview and move the label or place it above the picture.
 
 `dangling_accent_bar` reports a vertical accent extending at least 32 px
-and 22% of its height below adjacent content. `top_heavy_box_content`
-compares visible top and bottom padding in simple text panels. Both are
-advisory and estimate the ink bottom at 0.10 em below the baseline.
-Use `g.text(..., valign="middle", container=box)` for a label or measure the
-stack with `s.measure_text(...)` before sizing the plate or accent.
+and 22% of its height below adjacent content. `misaligned_accent_bar`
+compares the centers of a local stripe and an adjacent text stack of comparable
+height in the same group. It flags offsets of at least 0.35 em and skips
+panel edges and ambiguous dividers. `top_heavy_box_content` compares top and
+bottom padding in simple panels. These advisories estimate ink down to 0.10 em
+below the baseline. Use `g.accent_bar` for a variable stripe or center text
+with `valign="middle"` in a fixed band.
+
+`crowded_text_blocks` checks matching left edges within one group when at least
+one block has multiple lines. It reports gaps within the reserved descent or paragraph
+breaks adding at most that much space over the tighter internal line spacing
+of two same-size multiline blocks. Inspect the measured gap and start the next
+paragraph from the previous block's returned bottom plus a deliberate gap.
+
+`table_column_alignment` advises on mixed alignment within a native table
+body column during canonical authoring. It resolves cell and paragraph
+styles, skipping header rows, empty cells and multi-column spans. Rebuild
+the affected table from its source. A fresh export alone preserves the
+existing explicit alignment.
 
 `crowded_sibling_panels` reports the tightest gap and both panel IDs once per
 slide. On a 1280 × 720 canvas, one gap up to 8 px or two distinct gaps below
 12 px trigger the advisory. Thresholds scale with the canvas. Gaps of 1 px or
-less count as joined edges. Panels must overlap by at least 40% of the shorter
+less between painted panels count as joined edges. Panels must overlap by at least 40% of the shorter
 edge on the other axis. The check measures independent visible rectangles
-and native chart/table frames. It skips nested details, counts shared seams
+and native chart/table frames. For unframed top-level groups with at least
+two lines, it measures the closest facing text blocks and horizontal rules.
+It skips nested details, counts shared seams
 once and ignores gaps between anonymous marks in a single group with alt text.
 Review outer spacing before reducing type or padding. In `quick-verify`,
-`text_container_overflow` has first priority, followed by `image_over_text`,
-`crowded_sibling_panels`, `near_axis_slanted_line`, and `rule_crosses_text`.
+`text_container_overflow` has first priority, followed by image occlusion
+and stretching, spacing and alignment, then line geometry.
 These warnings allow export.
 
 `near_axis_slanted_line` warns once per slide when a standalone non-marker
@@ -2033,8 +2077,7 @@ rely on — mapping tables, accepted-but-warned spellings, rejection boundaries,
 and imported native-shape metadata — is documented in
 [`svg-contract.md`](svg-contract.md). This tool guide does not repeat it.
 
-For the first-pair approximation of odd-length or multi-segment custom
-`stroke-dasharray` lists and stroke-width normalization, see
+For custom `stroke-dasharray` lists and stroke-width normalization, see
 [`svg-contract.md`](svg-contract.md) §6.6.
 
 `svg_quality_checker.py` validates source SVG before finalization.

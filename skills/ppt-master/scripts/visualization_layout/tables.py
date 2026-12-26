@@ -22,10 +22,15 @@ from itertools import accumulate, groupby
 from xml.etree import ElementTree as ET
 
 from compact_svg_coordinates import format_coordinate as fmt
-from diagram_layout.colors import readable, tint_toward
+from diagram_layout.colors import contrast_text, readable, tint_toward
 from semantic_table import compact_semantic_table_payload
 from svg_to_pptx.native_objects.table import _resolve_table_merge_layout
-from text_measure import _normalize_wrap_whitespace, measure_text, wrap_text
+from text_measure import (
+    measure_text,
+    wrap_text,
+    wrap_text_with_joins,
+    write_wrapped_text,
+)
 
 from .spec import LayoutError, Visual
 
@@ -104,10 +109,15 @@ def _grid(v, header_rows):
 def _style(v, grid, indents, header_rows, pad):
     data = v.data
     owners = _merge_owners(grid, data.get("merges", []))
-    numeric = [any(_NUMBER_RE.fullmatch(row[c]["text"].strip()) for row in grid[header_rows:])
-               for c in range(len(grid[0]))]
+    # Empty cells (including merge continuations) do not vote on the column type.
+    alignment = []
+    for column in zip(*grid[header_rows:]):
+        values = [value for cell in column if (value := cell["text"].strip())]
+        alignment.append("r" if values and all(_NUMBER_RE.fullmatch(value) for value in values) else "l")
     bg, ink, accent = (v.theme[k] for k in ("surface", "text", "accent"))
     indented = any(indents)
+    if indented:
+        alignment[0] = "l"
     for r, row in enumerate(grid):
         header = r < header_rows
         level = 0 if header else indents[r - header_rows]
@@ -128,14 +138,13 @@ def _style(v, grid, indents, header_rows, pad):
                     fill = tint_toward(accent, bg, 0.87 if highlight else 0.94)
                 if header and highlight:
                     fill = accent
-                right = numeric[c] if header else bool(_NUMBER_RE.fullmatch(cell["text"].strip()))
-                align = "r" if right else "l"
-                if c == 0 and indented:
-                    align = "l"
-                if header and cell.get("col_span", 1) > 1:
-                    align = "ctr"
-                color = accent if highlight and not header else ink
-                cell.update(fill=fill, color=readable(color, fill), align=align,
+                align = "ctr" if header and cell.get("col_span", 1) > 1 else alignment[c]
+                color = (
+                    contrast_text(fill)
+                    if header and highlight
+                    else readable(accent if highlight and not header else ink, fill)
+                )
+                cell.update(fill=fill, color=color, align=align,
                             bold=header or highlight or parent or criterion)
                 if c == 0 and level:
                     cell["padding_left"] = pad + v.size * level
@@ -206,10 +215,12 @@ def _measure(v, grid, pad, frame_width):
     wrapped = {}
     for r, c, cell in sorted(_anchors(grid), key=lambda a: a[2].get("row_span", 1)):
         width = sum(widths[c:c + cell.get("col_span", 1)]) - pad - cell.get("padding_left", pad)
-        paragraphs = [wrap_text(p, max_width=width / 1.05, **_font(v, cell))[0]
-                      for p in cell["text"].split("\n")]
+        paragraphs = []
+        for source in cell["text"].split("\n"):
+            lines, _, _, joins = wrap_text_with_joins(source, max_width=width / 1.05, **_font(v, cell))
+            paragraphs.append((lines, joins))
         wrapped[r, c] = paragraphs
-        line_count = sum(map(len, paragraphs))
+        line_count = sum(len(lines) for lines, _ in paragraphs)
         _grow(heights, r, cell.get("row_span", 1), (1.4 * line_count + 0.8) * v.size)
     return widths, heights, wrapped
 
@@ -244,21 +255,21 @@ def _runs(row, key):
         start = end
 
 
-def _draw_paragraph(group, attrs, baseline, dy, source, lines):
+def _draw_paragraph(group, attrs, baseline, dy, lines, joins):
     """Keep one fallback text record per authored paragraph for native attribution."""
     if not lines[0]:
         return
     text = ET.SubElement(group, "text", attrs, y=fmt(baseline))
-    value = _normalize_wrap_whitespace(source)
-    cursor = 0
-    for i, line in enumerate(lines):
-        # Put spaces consumed by wrapping on the unanchored end of the line.
-        end = value.index(line, cursor) + len(line)
-        if "text-anchor" not in attrs and value.startswith(" ", end):
-            end += 1
-        span = ET.SubElement(text, "tspan", x=attrs["x"], dy=fmt(dy)) if i else text
-        span.text = value[cursor:end]
-        cursor = end
+    # Native attribution reads itertext(). Keep consumed spaces on the
+    # unanchored side even though the exporter trims each visual line.
+    visible = lines.copy()
+    for i, space in enumerate(joins):
+        if space:
+            if "text-anchor" in attrs:
+                visible[i + 1] = " " + visible[i + 1]
+            else:
+                visible[i] += " "
+    write_wrapped_text(text, visible, joins, fmt(dy))
 
 
 def _draw(v, grid, widths, heights, wrapped, pad):
@@ -288,9 +299,10 @@ def _draw(v, grid, widths, heights, wrapped, pad):
             attrs["text-anchor"] = _ANCHORS[cell["align"]]
         paragraphs = wrapped[r, c]
         dy = 1.4 * v.size
-        baseline = center - (sum(map(len, paragraphs)) - 1) / 2 * dy + 0.33 * v.size
-        for source, lines in zip(cell["text"].split("\n"), paragraphs):
-            _draw_paragraph(v.group, attrs, baseline, dy, source, lines)
+        line_count = sum(len(lines) for lines, _ in paragraphs)
+        baseline = center - (line_count - 1) / 2 * dy + 0.33 * v.size
+        for lines, joins in paragraphs:
+            _draw_paragraph(v.group, attrs, baseline, dy, lines, joins)
             baseline += len(lines) * dy
 
 

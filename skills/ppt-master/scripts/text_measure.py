@@ -22,9 +22,11 @@ import re
 import subprocess
 import sys
 import unicodedata
+from collections.abc import Sequence
 from datetime import datetime, timezone
-from functools import partial
+from functools import cache, partial
 from pathlib import Path
+from xml.etree import ElementTree as ET
 
 
 _SCRIPTS_DIR = Path(__file__).resolve().parent
@@ -42,6 +44,8 @@ from svg_to_pptx.drawingml.utils import (  # noqa: E402
 
 
 # Optical alignment estimates ink below the baseline. Frame checks keep the full descent.
+FRAME_ASCENT_EM = 0.85
+FRAME_DESCENT_EM = 0.35
 VISUAL_DESCENT_EM = 0.10
 
 _CLOSING_PUNCTUATION = frozenset(',.;:!?)]}、，。；：！？）》」』】”’،؛؟')
@@ -58,6 +62,9 @@ _PREFERRED_BREAK_PUNCTUATION = frozenset('，。；：')
 # this share of the greedy line; below it the punctuation break would leave a
 # visibly short line, so the greedy fill wins.
 _PREFERRED_BREAK_MIN_FILL = 0.75
+# Each of these characters is exactly one full-width cluster in the shared
+# estimator. Exclude half-width forms, combining marks and context-sensitive quotes.
+_FULL_WIDTH_LINE_RE = re.compile(r'[\u4e00-\u9fff，。；：、！？（）]+')
 # Explicit non-breaking spaces (UAX #14 GL) stay verbatim and glue adjacent
 # units instead of collapsing into ordinary breakable ASCII spaces.
 _NON_BREAKING_SPACES = frozenset('\u00a0\u2007\u202f')
@@ -339,62 +346,135 @@ def wrap_text(
     include_headroom: bool = True,
 ) -> tuple[list[str], list[float], list[tuple[str, float]]]:
     """Greedily wrap text and return lines, widths, and oversized units."""
-    style = dict(
-        size=size,
-        family=family,
-        weight=weight,
-        letter_spacing=letter_spacing,
-        include_headroom=include_headroom,
+    return wrap_text_with_joins(
+        text, size=size, max_width=max_width, family=family, weight=weight,
+        letter_spacing=letter_spacing, include_headroom=include_headroom,
+    )[:3]
+
+
+def wrap_text_with_joins(
+    text: str, *, size: float, max_width: float, **style: str | float,
+) -> tuple[list[str], list[float], list[tuple[str, float]], list[bool]]:
+    """Also report whether each soft wrap consumed a space before the next line."""
+    lines, widths, oversized, joins = [], [], [], []
+    units = _protected_units(text)
+    wrapped = _wrap_units(
+        units, max_width, lambda _, s: measure_text(s, size=size, **style), uniform_style=True,
     )
-    lines, widths, oversized = [], [], []
-    for _, line, width in _wrap_units(_protected_units(text), max_width, lambda _, s: measure_text(s, **style)):
+    for start, line, width in wrapped:
         lines.append(line)
         widths.append(width)
+        if start:
+            joins.append(units[start].startswith(' '))
         if line and width > max_width:
             oversized.append((line, width))
-    return lines, widths, oversized
+    return lines, widths, oversized, joins
 
 
-def _wrap_units(units, max_width, measure):
+def write_wrapped_text(
+    text: ET.Element, lines: list[str], joins: Sequence[bool | None], dy: str,
+) -> None:
+    """Write positioned rows. None marks an authored break between paragraphs."""
+    text.text = lines[0]
+    for line, join in zip(lines[1:], joins, strict=True):
+        span = ET.SubElement(text, "tspan", x=text.attrib["x"], dy=dy)
+        if join is None:
+            span.set("data-paragraph-soft-break", "0")
+            span.set("data-paragraph-line-break", "1")
+        else:
+            span.set("data-paragraph-join-space", str(int(join)))
+        span.text = line
+
+
+def cjk_orphan_length(previous: str, tail: str, *, display_title: bool = False) -> int:
+    """Return the length of a stranded Han ending, excluding surrounding punctuation."""
+    if not previous or not tail or tail[0] in '·•●▪■◆◇◦‣-–—' or previous[-1] in '。！？；：.?!;:':
+        return 0
+    core = tail.strip(' \t\r\n。！？；：、，.?!,;:"\'“”‘’（）()【】[]〔〕《》〈〉「」『』—–-·…')
+    if not re.fullmatch(r'[\u4e00-\u9fff]{1,2}', core) or not re.search(r'[\u4e00-\u9fff]', previous):
+        return 0
+    minimum = 12 if len(core) == 2 else (4 if display_title else 8)
+    return len(core) if len(''.join(previous.split())) >= minimum else 0
+
+
+def _wrap_units(units, max_width, measure, *, uniform_style=False):
     """Yield the start unit, text and measured width, preserving oversized units intact."""
     if not units:
         yield 0, '', 0.0
         return
 
+    # With one style, equal-length full-width lines have identical advances,
+    # tracking and headroom. Other lines need the exact text. Avoid retaining
+    # long prefixes when the wrapping width is effectively unbounded.
+    widths: dict[int | str, float] = {}
+
+    def candidate_width(start, line):
+        if not uniform_style or len(line) > 256:
+            return measure(start, line)
+        key = len(line) if _FULL_WIDTH_LINE_RE.fullmatch(line) else line
+        if key not in widths:
+            widths[key] = measure(start, line)
+        return widths[key]
+
+    @cache
+    def fit(start):
+        """Measure each visited start once, including any lookahead by the clause rule."""
+        end = start
+        width = 0.0
+        preferred = None
+        while end < len(units):
+            candidate = _joined_units(units, start, end + 1)
+            measured = candidate_width(start, candidate)
+            if measured > max_width:
+                if end == start:
+                    return start + 1, measured, None
+                return end, width, preferred
+            end += 1
+            width = measured
+            if _preferred_break_after(candidate):
+                preferred = end, width
+        return end, width, None
+
+    # Follow only greedy edges. A later clause break must pass the same check,
+    # so several individually attractive breaks cannot add a line together.
+    remaining = {len(units): 0}
+
+    def greedy_lines(start):
+        path = []
+        while start not in remaining:
+            path.append(start)
+            start = fit(start)[0]
+        count = remaining[start]
+        for index in reversed(path):
+            count += 1
+            remaining[index] = count
+        return count
+
     start = 0
     while start < len(units):
-        fit_widths: dict[int, float] = {}
-        preferred_end: int | None = None
-        end = start
-        while end < len(units):
-            candidate_end = end + 1
-            candidate = _joined_units(units, start, candidate_end)
-            candidate_width = measure(start, candidate)
-            if candidate_width > max_width:
-                break
-            fit_widths[candidate_end] = candidate_width
-            if _preferred_break_after(candidate):
-                preferred_end = candidate_end
-            end = candidate_end
-
-        if end == len(units):
-            yield start, _joined_units(units, start, end), fit_widths[end]
-            break
-
-        if end == start:
-            yield start, candidate, candidate_width
-            start += 1
-            continue
-
-        line_end = end
-        if (
-            preferred_end
-            and fit_widths[preferred_end]
-            >= fit_widths[end] * _PREFERRED_BREAK_MIN_FILL - 1e-6
-        ):
-            line_end = preferred_end
-        yield start, _joined_units(units, start, line_end), fit_widths[line_end]
-        start = line_end
+        end, width, preferred = fit(start)
+        if preferred is not None:
+            preferred_end, preferred_width = preferred
+            if (
+                preferred_end < end
+                and preferred_width >= width * _PREFERRED_BREAK_MIN_FILL - 1e-6
+                and greedy_lines(preferred_end) <= greedy_lines(end)
+            ):
+                end, width = preferred
+        line = _joined_units(units, start, end)
+        # Rebalance only the final automatic break. Move whole Han units and
+        # remeasure both sides with their actual styles, never adding a line.
+        if 0 < len(units) - end <= 2 and width <= max_width:
+            orphan = cjk_orphan_length(line, _joined_units(units, end, len(units)))
+            split = end - (3 - orphan)
+            if orphan and split > start and all(re.fullmatch(r'[\u4e00-\u9fff]', u) for u in units[split:end]):
+                shorter = _joined_units(units, start, split)
+                measured = candidate_width(start, shorter)
+                if (width * _PREFERRED_BREAK_MIN_FILL - 1e-6 <= measured <= max_width
+                        and fit(split)[0] == len(units)):
+                    line, width, end = shorter, measured, split
+        yield start, line, width
+        start = end
 
 
 def _validate_unbreakable_width(line, runs, max_width):
@@ -409,10 +489,16 @@ def _validate_unbreakable_width(line, runs, max_width):
         )
 
 
-def _render_wrapped_svg(lines: list[str], *, x: float, dy: float, y: float | None) -> str:
+def _render_wrapped_svg(
+    lines: list[str], *, x: float, dy: float, y: float | None, joins: list[bool] | None = None,
+) -> str:
     escaped = [html.escape(line, quote=False) for line in lines]
-    tspan = f'<tspan x="{_format_number(x)}" dy="{_format_number(dy)}">'
-    inner = escaped[0] + ''.join(f'{tspan}{line}</tspan>' for line in escaped[1:])
+    position = f'x="{_format_number(x)}" dy="{_format_number(dy)}"'
+    parts = [escaped[0]]
+    for index, line in enumerate(escaped[1:]):
+        join = f' data-paragraph-join-space="{int(joins[index])}"' if joins is not None else ''
+        parts.append(f'<tspan {position}{join}>{line}</tspan>')
+    inner = ''.join(parts)
     return inner if y is None else (
         f'<text x="{_format_number(x)}" y="{_format_number(y)}">{inner}</text>'
     )
@@ -424,8 +510,8 @@ def text_box(
 ) -> dict[str, float]:
     """Calculate the module bounds for a positioned text block."""
     left = x - width / 2 if anchor == 'middle' else x - width if anchor == 'end' else x
-    top = baseline_y - 0.85 * size
-    bottom = baseline_y + (lines - 1) * dy + 0.35 * size
+    top = baseline_y - FRAME_ASCENT_EM * size
+    bottom = baseline_y + (lines - 1) * dy + FRAME_DESCENT_EM * size
     return dict(x=left, y=top, width=width, height=bottom - top, top=top, bottom=bottom)
 
 
@@ -1132,7 +1218,7 @@ def main(argv: list[str] | None = None) -> int:
                 return 1
         else:
             text = args.text
-        lines, widths, oversized = wrap_text(text, max_width=args.max_width, **style)
+        lines, widths, oversized, joins = wrap_text_with_joins(text, max_width=args.max_width, **style)
         for token, width in oversized:
             warning = f'Warning: token exceeds max width ({width:.1f} > {args.max_width:.1f}): {token}'
             print(warning, file=sys.stderr)
@@ -1141,7 +1227,7 @@ def main(argv: list[str] | None = None) -> int:
             payload = dict(lines=lines, widths=widths, max_width=args.max_width, height=height)
             print(json.dumps(payload, ensure_ascii=False))
         else:
-            print(_render_wrapped_svg(lines, x=args.x, dy=args.dy, y=args.y))
+            print(_render_wrapped_svg(lines, x=args.x, dy=args.dy, y=args.y, joins=joins))
         return 0
 
     if args.lines > 1 and args.dy is None:

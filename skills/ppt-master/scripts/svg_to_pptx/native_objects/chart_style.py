@@ -5,6 +5,7 @@ from __future__ import annotations
 import math
 import re
 from collections import defaultdict, deque
+from dataclasses import replace
 from decimal import Decimal
 from itertools import combinations
 from typing import Any
@@ -15,6 +16,7 @@ from .marker_attributes import native_import_source, native_json_is_authoritativ
 from ..drawingml.context import ConvertContext, ShapeResult
 from ..drawingml.theme_fonts import ThemeFontSpec, theme_font_tokens
 from ..drawingml.utils import (
+    EMU_PER_PX,
     _xml_escape,
     ctx_x,
     ctx_y,
@@ -37,17 +39,19 @@ from .chart_data import (
 from .marker_common import (
     _FALLBACK_ANCESTOR_MATRIX,
     _FallbackShapeRecord,
+    _FallbackTextRecord,
+    _UNSET,
     _bool_attr,
     _bounds,
     _chart_bool,
     _clean_hex,
     _compact_key,
+    _dominant_fallback_text_color,
     _fallback_bbox,
     _fallback_concentric_circle_radii,
     _fallback_shape_records,
-    _fallback_stroke_colors,
-    _fallback_text_colors,
     _fallback_text_records,
+    _fallback_visible_text_attr_values,
     _first_present,
     _font_size_hpt,
     _hex_or_none,
@@ -58,8 +62,13 @@ from .marker_common import (
     _normalized_fallback_text,
     _powerpoint_emu,
     _powerpoint_emu_value,
+    _powerpoint_line_width_emu,
     _style_attr,
     _visible_fallback_texts,
+    radar_color_mismatches,
+    radar_contour_drift,
+    radar_layers_color_compatible,
+    radar_series_vertices,
 )
 
 
@@ -90,20 +99,7 @@ def _fallback_text_attr_values(
     attr: str,
     inherited_value: str | None = None,
 ) -> list[str]:
-    tag = _local_tag(elem)
-    if tag == "metadata" or tag in {"defs", "clipPath", "mask", "filter", "style"}:
-        return []
-    if elem.get("display") == "none" or elem.get("visibility") == "hidden":
-        return []
-
-    own_value = _style_attr(elem, attr)
-    next_value = own_value if own_value is not None else inherited_value
-    values: list[str] = []
-    if tag in {"text", "tspan"} and next_value:
-        values.append(str(next_value).strip())
-    for child in elem:
-        values.extend(_fallback_text_attr_values(child, attr, next_value))
-    return values
+    return _fallback_visible_text_attr_values(elem, attr, inherited_value)
 
 
 def _most_common_value(values: list[str]) -> str | None:
@@ -175,17 +171,14 @@ def _fallback_chart_colors(
     inherited_styles: dict[str, str] | None = None,
 ) -> dict[str, str | None]:
     inherited_styles = inherited_styles or {}
-    text_color = _most_common_color(
-        _fallback_text_colors(elem, inherited_styles.get("fill"))
-    )
-    stroke_colors = _fallback_stroke_colors(
-        elem,
-        inherited_styles.get("stroke"),
-    )
+    text_color = _dominant_fallback_text_color(elem, inherited_styles.get("fill"))
     shape_records = _fallback_shape_records(
         elem,
-        inherited_stroke=inherited_styles.get("stroke"),
+        inherited_stroke=(
+            inherited_styles["stroke"] if "stroke" in inherited_styles else _UNSET
+        ),
     )
+    stroke_colors = [record.stroke for record in shape_records if record.stroke]
     axis_colors = [
         record.stroke
         for record in shape_records
@@ -881,11 +874,15 @@ def _native_chart_point_color_warnings(
     ]
 
 
-def _fallback_data_shapes(elem: ET.Element) -> list[Any]:
+def _fallback_data_shapes(
+    elem: ET.Element,
+    *,
+    include_invisible: bool = False,
+) -> list[Any]:
     """Painted fallback geometry that is not axis, grid, or legend chrome."""
     return [
         record
-        for record in _fallback_shape_records(elem)
+        for record in _fallback_shape_records(elem, include_invisible=include_invisible)
         if not _record_has_label(record, "axis", "grid", "legend")
     ]
 
@@ -1203,6 +1200,345 @@ def _inferred_cross_between(
     return "midCat" if abs(start - px) < abs(start - (px + slot / 2)) else "between"
 
 
+def _merged_radar_contours(
+    shapes: list[Any],
+    *,
+    expected_count: int = 0,
+) -> list[dict[str, Any]]:
+    """Combine color-compatible complementary fill/stroke layers and duplicate hidden layers."""
+    raw_entries: list[dict[str, Any]] = []
+    for record in shapes:
+        if record.tag not in {"path", "polygon", "polyline"}:
+            continue
+        visible_fill = record.fill is not None or record.fill_is_paint_server
+        visible_stroke = (
+            (record.stroke is not None or record.stroke_is_paint_server)
+            and record.stroke_width_emu > 0
+        )
+        raw_entries.append({
+            "fill_color": record.fill if record.fill is not None else None,
+            "fill_colors": record.fill_colors if visible_fill else frozenset(),
+            "fill_is_paint_server": record.fill_is_paint_server if visible_fill else False,
+            "fill_alpha_range": record.fill_alpha_range if visible_fill else None,
+            "fill_opacity": (
+                float(record.fill_opacity)
+                if visible_fill and record.fill_opacity is not None
+                else (1.0 if visible_fill else 0.0)
+            ),
+            "has_fill": visible_fill,
+            "stroke_color": record.stroke if (visible_stroke and record.stroke is not None) else None,
+            "stroke_colors": record.stroke_colors if visible_stroke else frozenset(),
+            "stroke_is_paint_server": record.stroke_is_paint_server if visible_stroke else False,
+            "stroke_alpha_range": record.stroke_alpha_range if visible_stroke else None,
+            "stroke_width": record.stroke_width_px if visible_stroke else 0.0,
+            "stroke_width_emu": record.stroke_width_emu if visible_stroke else 0,
+            "stroke_opacity": (
+                float(record.stroke_opacity)
+                if visible_stroke and record.stroke_opacity is not None
+                else (1.0 if visible_stroke else 0.0)
+            ),
+            "has_stroke": visible_stroke,
+            "stroke_width_explicit": record.stroke_width_explicit if visible_stroke else False,
+            "geometry_key": record.geometry_key,
+        })
+    if expected_count > 0 and len(raw_entries) <= expected_count:
+        return raw_entries
+
+    contours: list[dict[str, Any]] = []
+    by_geom: dict[Any, list[dict[str, Any]]] = defaultdict(list)
+    remaining_excess = (
+        len(raw_entries) - expected_count if expected_count > 0 else len(raw_entries)
+    )
+    for entry in raw_entries:
+        geom_key = entry["geometry_key"]
+        fill_only = entry["has_fill"] and not entry["has_stroke"]
+        stroke_only = entry["has_stroke"] and not entry["has_fill"]
+        invisible = not entry["has_fill"] and not entry["has_stroke"]
+        if remaining_excess > 0 and geom_key is not None:
+            peers = by_geom[geom_key]
+            if invisible and peers:
+                # Fold redundant hidden duplicate over an existing identical contour.
+                remaining_excess -= 1
+                continue
+            if fill_only:
+                match = next(
+                    (
+                        peer for peer in peers
+                        if peer["has_stroke"] and not peer["has_fill"]
+                        and radar_layers_color_compatible(entry["fill_colors"], peer["stroke_colors"])
+                    ),
+                    None,
+                )
+                if match is not None:
+                    match["has_fill"] = True
+                    match["fill_color"] = entry["fill_color"]
+                    match["fill_colors"] = entry["fill_colors"]
+                    match["fill_is_paint_server"] = entry["fill_is_paint_server"]
+                    match["fill_alpha_range"] = entry["fill_alpha_range"]
+                    match["fill_opacity"] = entry["fill_opacity"]
+                    remaining_excess -= 1
+                    continue
+            if stroke_only:
+                match = next(
+                    (
+                        peer for peer in peers
+                        if peer["has_fill"] and not peer["has_stroke"]
+                        and radar_layers_color_compatible(peer["fill_colors"], entry["stroke_colors"])
+                    ),
+                    None,
+                )
+                if match is not None:
+                    match["has_stroke"] = True
+                    match["stroke_color"] = entry["stroke_color"]
+                    match["stroke_colors"] = entry["stroke_colors"]
+                    match["stroke_is_paint_server"] = entry["stroke_is_paint_server"]
+                    match["stroke_alpha_range"] = entry["stroke_alpha_range"]
+                    match["stroke_width"] = entry["stroke_width"]
+                    match["stroke_width_emu"] = entry["stroke_width_emu"]
+                    match["stroke_opacity"] = entry["stroke_opacity"]
+                    match["stroke_width_explicit"] = entry["stroke_width_explicit"]
+                    remaining_excess -= 1
+                    continue
+            if not invisible:
+                hidden_peer = next(
+                    (c for c in peers if not c["has_fill"] and not c["has_stroke"]),
+                    None,
+                )
+                if hidden_peer is not None:
+                    hidden_peer.update(entry)
+                    remaining_excess -= 1
+                    continue
+        contours.append(entry)
+        if geom_key is not None:
+            by_geom[geom_key].append(entry)
+    return contours
+
+
+def _radar_expected_rings(chart_data: dict[str, Any]) -> list[list[tuple[float, float]]]:
+    """Return the same series projections used by the independent geometry check."""
+    area = chart_data.get("plot_area")
+    axis = chart_data.get("axes", {}).get("value", {})
+    if not area or "minimum" not in axis or "maximum" not in axis:
+        return []
+    low, high = axis["minimum"], axis["maximum"]
+    center = area["x"] + area["width"] / 2, area["y"] + area["height"] / 2
+    radius = min(area["width"], area["height"]) / 2
+    limits = (high, low) if axis.get("reverse") else (low, high)
+    return [radar_series_vertices(item["values"], center, radius, limits) for item in chart_data["series"]]
+
+
+def _radar_fill_layer_warnings(
+    idx: int,
+    contour: dict[str, Any],
+    pl_op: float,
+) -> list[str]:
+    pl_alpha = quantize_ooxml_alpha(pl_op)
+    if contour["has_fill"] and contour["fill_alpha_range"] is not None:
+        lo_a, hi_a = contour["fill_alpha_range"]
+        if lo_a == hi_a:
+            fb_label = f"{lo_a / 100000:g}"
+        else:
+            fb_label = f"{lo_a / 100000:g}..{hi_a / 100000:g}"
+        if pl_alpha == 0:
+            return [
+                f"Native PPTX radarFilled series {idx} fallback has visible fill "
+                f"(fill-opacity {fb_label}), but payload fill_opacity (0) exports no visible fill"
+            ]
+        if lo_a <= pl_alpha <= hi_a:
+            return []
+        return [
+            f"Native PPTX radarFilled series {idx} fallback fill-opacity ({fb_label}) "
+            f"differs from payload fill_opacity ({pl_op:g})"
+        ]
+    if not contour["has_fill"]:
+        if pl_alpha != 0:
+            return [
+                f"Native PPTX radarFilled series {idx} fallback fill-opacity (0) "
+                f"differs from payload fill_opacity ({pl_op:g})"
+            ]
+        return []
+    fb_op = contour["fill_opacity"]
+    if quantize_ooxml_alpha(fb_op) != pl_alpha:
+        return [
+            f"Native PPTX radarFilled series {idx} fallback fill-opacity ({fb_op:g}) "
+            f"differs from payload fill_opacity ({pl_op:g})"
+        ]
+    return []
+
+
+def _radar_stroke_layer_warnings(
+    idx: int,
+    contour: dict[str, Any],
+    pl_w: Any,
+    *,
+    is_filled: bool,
+) -> list[str]:
+    warnings: list[str] = []
+    chart_label = "radarFilled" if is_filled else "radar"
+    stroke_min_alpha = (
+        contour["stroke_alpha_range"][0]
+        if contour.get("stroke_alpha_range") is not None
+        else quantize_ooxml_alpha(contour["stroke_opacity"])
+    )
+    if is_filled:
+        if contour["has_stroke"]:
+            if pl_w is None:
+                warnings.append(
+                    f"Native PPTX radarFilled series {idx} fallback draws an outline, "
+                    "but payload omits line_width and exports without an outline"
+                )
+            else:
+                if contour["stroke_width_emu"] != _powerpoint_line_width_emu(float(pl_w), "line_width"):
+                    warnings.append(
+                        f"Native PPTX radarFilled series {idx} fallback stroke-width ({contour['stroke_width']:g}) "
+                        f"differs from payload line_width ({float(pl_w):g})"
+                    )
+                if stroke_min_alpha < 100000:
+                    warnings.append(
+                        f"Native PPTX {chart_label} series {idx} fallback stroke is translucent "
+                        f"(stroke-opacity {stroke_min_alpha / 100000:g}), which native radar exports opaque"
+                    )
+        elif pl_w is not None:
+            warnings.append(
+                f"Native PPTX radarFilled series {idx} payload sets line_width "
+                "but fallback polygon has no visible outline"
+            )
+    else:
+        if not contour["has_stroke"]:
+            warnings.append(
+                f"Native PPTX radar series {idx} fallback has no visible outline, "
+                "but native radar exports a stroked series line"
+            )
+        else:
+            if pl_w is None:
+                if contour["stroke_width_explicit"]:
+                    warnings.append(
+                        f"Native PPTX radar series {idx} fallback stroke-width ({contour['stroke_width']:g}) "
+                        "is not projected because payload omits line_width"
+                    )
+            elif contour["stroke_width_emu"] != _powerpoint_line_width_emu(float(pl_w), "line_width"):
+                warnings.append(
+                    f"Native PPTX radar series {idx} fallback stroke-width ({contour['stroke_width']:g}) "
+                    f"differs from payload line_width ({float(pl_w):g})"
+                )
+            if stroke_min_alpha < 100000:
+                warnings.append(
+                    f"Native PPTX {chart_label} series {idx} fallback stroke is translucent "
+                    f"(stroke-opacity {stroke_min_alpha / 100000:g}), which native radar exports opaque"
+                )
+    return warnings
+
+
+def _radar_multi_layer_warnings(
+    idx: int,
+    layers: list[dict[str, Any]],
+    item: dict[str, Any],
+    color: str,
+    *,
+    is_filled: bool,
+) -> list[str]:
+    """Validate every visible fill and stroke layer belonging to one series."""
+    warnings: list[str] = []
+    seen: set[str] = set()
+
+    def add(items: list[str]) -> None:
+        for msg in items:
+            if msg not in seen:
+                seen.add(msg)
+                warnings.append(msg)
+
+    for layer in layers:
+        add([
+            f"Native PPTX radar series {idx} {message}"
+            for message in radar_color_mismatches(color, layer["fill_colors"], layer["stroke_colors"])
+        ])
+    fill_layers = [c for c in layers if c["has_fill"]]
+    stroke_layers = [c for c in layers if c["has_stroke"]]
+    if is_filled:
+        pl_op = 1.0 if item.get("fill_opacity") is None else float(item["fill_opacity"])
+        if not fill_layers:
+            add(_radar_fill_layer_warnings(idx, {"has_fill": False, "fill_alpha_range": None}, pl_op))
+        else:
+            for layer in fill_layers:
+                add(_radar_fill_layer_warnings(idx, layer, pl_op))
+    pl_w = item.get("line_width")
+    if not stroke_layers:
+        add(_radar_stroke_layer_warnings(
+            idx,
+            {"has_stroke": False, "stroke_opacity": 0.0, "stroke_alpha_range": None},
+            pl_w,
+            is_filled=is_filled,
+        ))
+    else:
+        for layer in stroke_layers:
+            add(_radar_stroke_layer_warnings(idx, layer, pl_w, is_filled=is_filled))
+    return warnings
+
+
+def _native_chart_radar_style_warnings(
+    elem: ET.Element,
+    payload: dict[str, Any],
+    chart_data: dict[str, Any],
+) -> list[str]:
+    """Keep filled radar opacity and radar stroke widths aligned with the SVG fallback."""
+    series = chart_data.get("series") if isinstance(chart_data.get("series"), list) else []
+    if not series:
+        return []
+    is_filled = chart_data.get("radar_style") == "filled"
+    palette = _series_palette(payload, len(series))
+    palette_set = set(palette)
+    contours = _merged_radar_contours(
+        _fallback_data_shapes(elem, include_invisible=True),
+        expected_count=len(series),
+    )
+    if not contours:
+        if not is_filled:
+            return [
+                "Native PPTX radar fallback draws no series outline, "
+                "but native radar exports stroked series line(s)"
+            ]
+        if any(
+            quantize_ooxml_alpha(1.0 if item.get("fill_opacity") is None else float(item["fill_opacity"])) > 0
+            or item.get("line_width") is not None
+            for item in series
+        ):
+            return [
+                "Native PPTX radarFilled fallback draws no series contour, "
+                "but payload exports visible series fill or outline"
+            ]
+        return []
+
+    rings = _radar_expected_rings(chart_data)
+    layers: list[list[dict[str, Any]]] = [[] for _ in series]
+    distances = [[radar_contour_drift(c["geometry_key"], ring) for ring in rings] for c in contours]
+    best = [min(column) for column in zip(*distances)]
+    for contour, drift in zip(contours, distances):
+        # Unlabeled grid rings can be off-palette. Never discard the closest
+        # contour for a series based on color, even when an extra grid exists.
+        colors = contour["fill_colors"] | contour["stroke_colors"]
+        if (len(contours) > len(series) and colors and not colors & palette_set
+                and all(d > minimum for d, minimum in zip(drift, best))):
+            continue
+
+        # Only coincident data contours can use paint as a tie-breaker. Without
+        # a declared projection, preserve the verifier's series drawing order.
+        def priority(index: int) -> tuple[float, bool, int]:
+            distance = drift[index] if drift else math.inf
+            mismatches = len(radar_color_mismatches(
+                palette[index], contour["fill_colors"], contour["stroke_colors"]
+            )) if math.isfinite(distance) else 0
+            return distance, bool(layers[index]), mismatches
+
+        layers[min(range(len(series)), key=priority)].append(contour)
+
+    warnings: list[str] = []
+    for index, group in enumerate(layers):
+        warnings.extend(_radar_multi_layer_warnings(
+            index + 1, group, series[index], palette[index], is_filled=is_filled,
+        ))
+    return warnings
+
+
 def _native_chart_radial_warnings(
     elem: ET.Element,
     payload: dict[str, Any],
@@ -1210,10 +1546,10 @@ def _native_chart_radial_warnings(
 ) -> list[str]:
     if chart_data.get("kind") != "category" or chart_data.get("type") != "radar":
         return []
+    warnings = _native_chart_radar_style_warnings(elem, payload, chart_data)
     radii = _fallback_concentric_circle_radii(elem)
     if len(radii) < 2:
-        return []
-    warnings: list[str] = []
+        return warnings
     if payload.get("plot_area") is None:
         warnings.append(
             "Native PPTX radial chart plot area is visible in the fallback, but "
@@ -1360,6 +1696,8 @@ def _axis_ticks(config):
 def _chart_projected_texts(
     payload: dict[str, Any],
     chart_data: dict[str, Any],
+    *,
+    include_companions: bool = True,
 ) -> set[str]:
     projected: set[str] = set()
 
@@ -1441,12 +1779,9 @@ def _chart_projected_texts(
         text = _metadata_text(value)
         if text:
             projected.add(text)
-    for item in _chart_companion_entries(
-        payload,
-        include_title=True,
-        include_subtitle=True,
-    ):
-        projected.update(_chart_projection_text_variants(item.get("text")))
+    if include_companions:
+        for item in _chart_companion_entries(payload, include_title=True, include_subtitle=True):
+            projected.update(_chart_projection_text_variants(item.get("text")))
 
     for role, config in axes.items():
         if not isinstance(config, dict) or not visible_axis(role):
@@ -1684,6 +2019,8 @@ def _native_chart_data_attribution_warnings(
     elem: ET.Element,
     payload: dict[str, Any],
     chart_data: dict[str, Any],
+    *,
+    fallback: tuple[list[_FallbackTextRecord], set[int]] | None = None,
 ) -> list[str]:
     """Verify fallback category order, value labels, and bar geometry match payload attribution."""
     kind = chart_data.get("kind")
@@ -1702,9 +2039,15 @@ def _native_chart_data_attribution_warnings(
     if len(categories) < 2 and not is_clustered_multi_bar:
         return []
 
+    if fallback is None:
+        text_records = _fallback_text_records(elem)
+        entries = _chart_companion_entries(payload, include_title=False, include_subtitle=False)
+        _, companion_record_ids = _chart_companion_matches(payload, entries, text_records)
+    else:
+        text_records, companion_record_ids = fallback
     all_text_records = [
         record
-        for record in _fallback_text_records(elem)
+        for record in text_records
         if record.x is not None and record.y is not None
     ]
     records = [
@@ -1964,7 +2307,7 @@ def _native_chart_data_attribution_warnings(
     if sorted_centers or slot_bars:
         lane_buckets: dict[int, list[Any]] = {}
         for rec in records:
-            if id(rec) in cat_record_ids or rec.text in chrome_texts:
+            if id(rec) in cat_record_ids or id(rec) in companion_record_ids or rec.text in chrome_texts:
                 continue
             cross = float(rec.y if is_bar else rec.x)
             if low <= cross <= high and (
@@ -1990,6 +2333,7 @@ def _native_chart_data_attribution_warnings(
     def _is_candidate_data_label(rec: Any) -> bool:
         if (
             id(rec) in cat_record_ids
+            or id(rec) in companion_record_ids
             or id(rec) in axis_tick_record_ids
             or rec.text in chrome_texts
             or rec.text not in all_value_texts
@@ -2129,7 +2473,8 @@ def _native_chart_data_attribution_warnings(
 
 
 def _native_chart_chrome_warnings(elem: ET.Element, payload: dict[str, Any]) -> list[str]:
-    fallback_texts = set(_visible_fallback_texts(elem))
+    records = _fallback_text_records(elem)
+    fallback_texts = {rec.text for rec in records}
     warnings: list[str] = []
     style = payload.get("style") if isinstance(payload.get("style"), dict) else {}
     show_legend = payload.get("show_legend", style.get("show_legend", False))
@@ -2149,10 +2494,11 @@ def _native_chart_chrome_warnings(elem: ET.Element, payload: dict[str, Any]) -> 
         include_title=False,
         include_subtitle=False,
     )
+    matches, companion_record_ids = _chart_companion_matches(payload, companion_entries, records)
     missing_companion: list[str] = []
-    for item in companion_entries:
-        text = _normalized_fallback_text(item.get("text"))
-        if text and text not in fallback_texts:
+    for index, item in enumerate(companion_entries):
+        text = _normalized_fallback_text(item["text"])
+        if text and index not in matches and (text not in fallback_texts or _chart_companion_box(item)):
             missing_companion.append(text)
     if missing_companion:
         sample = ", ".join(repr(text) for text in missing_companion[:5])
@@ -2171,8 +2517,21 @@ def _native_chart_chrome_warnings(elem: ET.Element, payload: dict[str, Any]) -> 
     warnings.extend(_native_chart_reverse_text_warnings(elem, payload, chart_data))
     warnings.extend(_native_chart_line_marker_warnings(elem, payload, chart_data))
     warnings.extend(_native_chart_area_warnings(elem, payload, chart_data))
-    warnings.extend(_native_chart_data_attribution_warnings(elem, payload, chart_data))
+    warnings.extend(_native_chart_data_attribution_warnings(
+        elem, payload, chart_data, fallback=(records, companion_record_ids),
+    ))
     return warnings
+
+
+def _chart_text_alignment(align: str) -> str:
+    return {
+        "center": "ctr",
+        "centre": "ctr",
+        "ctr": "ctr",
+        "middle": "ctr",
+        "right": "r",
+        "r": "r",
+    }.get(_compact_key(align), "l")
 
 
 def _text_box_xml(
@@ -2193,17 +2552,7 @@ def _text_box_xml(
     anchor: str = "t",
 ) -> str:
     shape_id = ctx.next_id()
-    align_key = _compact_key(align)
-    algn = {
-        "center": "ctr",
-        "centre": "ctr",
-        "ctr": "ctr",
-        "middle": "ctr",
-        "right": "r",
-        "r": "r",
-        "left": "l",
-        "l": "l",
-    }.get(align_key, "l")
+    algn = _chart_text_alignment(align)
     fill_xml = (
         f'<a:solidFill><a:srgbClr val="{color}"/></a:solidFill>'
         if color else ""
@@ -2302,6 +2651,79 @@ def _chart_companion_box(item: dict[str, Any]) -> tuple[int, int, int, int] | No
     )
 
 
+def _possible_chart_labels(payload: dict[str, Any]) -> set[str]:
+    """Include potential data labels even when the chart hides segment values."""
+    data = _chart_data(payload)
+    texts = _chart_projected_texts(payload, data, include_companions=False)
+    formats = _chart_number_formats(data)
+    for plot in data.get("plots") or [data]:
+        for series in plot.get("series") or []:
+            for value in series.get("values") or []:
+                texts.update(_chart_value_variants(value, formats))
+    return texts
+
+
+def _chart_companion_matches(
+    payload: dict[str, Any],
+    entries: list[dict[str, Any]],
+    records: list[_FallbackTextRecord],
+) -> tuple[dict[int, _FallbackTextRecord], set[int]]:
+    """Match in slide pixels. Only positioned matches can exempt a data label."""
+    if not entries or not records:
+        return {}, set()
+    candidates = defaultdict(deque)
+    for record in records:
+        if record.x is not None and record.y is not None:
+            candidates[record.text].append(record)
+    matches = {}
+    texts = [_normalized_fallback_text(item["text"]) for item in entries]
+    for index, item in enumerate(entries):
+        box = _chart_companion_box(item)
+        pool = candidates[texts[index]]
+        if box is None or not pool:
+            continue
+        x, y, width, height = (v / EMU_PER_PX for v in box)
+        # Measured labels use a 1.2 em box with the baseline 0.25 em below center.
+        font_px = _chart_text_entry_font_size(item, round(height * 75 / 1.2)) / 75
+        baseline = y + height / 2 + font_px * 0.25
+        align = _chart_text_alignment(str(item["align"])) if item.get("align") else None
+        nearest = None
+        distance = math.inf
+        for i, rec in enumerate(pool):
+            anchor = {"middle": "ctr", "end": "r"}.get(rec.anchor, "l")
+            if align and align != anchor:
+                continue
+            dx = rec.x - x - {"ctr": width / 2, "r": width}.get(anchor, 0)
+            # Allow rounded coordinates and hand-authored boxes starting at the baseline.
+            if abs(dx) > 1 or not y - 1 <= rec.y <= y + height + 1:
+                continue
+            d = math.hypot(dx, rec.y - baseline)
+            if d < distance:
+                nearest, distance = i, d
+        if nearest is not None:
+            matches[index] = pool[nearest]
+            del pool[nearest]
+
+    positioned = {id(record) for record in matches.values()}
+    # Reserve explicit boxes before taking unpositioned notes in document order.
+    # A unique handwritten annotation can follow a transformed baseline outside
+    # its original box only if no chart label could account for that text.
+    chart_texts = None
+    for index, text in enumerate(texts):
+        pool = candidates[text]
+        if index in matches or not pool:
+            continue
+        if _chart_companion_box(entries[index]) is not None:
+            if len(pool) != 1 or texts.count(text) != 1:
+                continue
+            if chart_texts is None:
+                chart_texts = _possible_chart_labels(payload)
+            if text in chart_texts:
+                continue
+        matches[index] = pool.popleft()
+    return matches, positioned
+
+
 def _chart_companion_shapes(
     ctx: ConvertContext,
     elem: ET.Element,
@@ -2335,17 +2757,18 @@ def _chart_companion_shapes(
     if not entries:
         return []
     # The context includes the marker and its ancestors. Resolve descendants only.
-    fallback_texts = defaultdict(deque)
+    records = []
     if not native_json_is_authoritative(elem):
         for record in _fallback_text_records(elem, marker_local=True):
             if record.x is not None and record.y is not None:
-                fallback_texts[record.text].append(record)
+                records.append(replace(record, x=ctx_x(record.x, ctx), y=ctx_y(record.y, ctx)))
+    matches, _ = _chart_companion_matches(payload, entries, records)
     check_viewport = check_viewport and native_import_source(elem) != "pptx"
 
     chart_off_x, chart_off_y, chart_ext_cx, chart_ext_cy = chart_bounds
     shapes: list[ShapeResult] = []
     below_index = 0
-    for item in entries:
+    for index, item in enumerate(entries):
         role = str(item.get("role") or "note")
         text = str(item.get("text") or "").strip()
         if not text:
@@ -2374,26 +2797,12 @@ def _chart_companion_shapes(
         if width_only is not None:
             ext_cx = width_only
         anchor = "t"
-        matches = fallback_texts[_normalized_fallback_text(text)]
-        if matches:
+        record = matches.get(index)
+        if record is not None:
             font_px = font_size / 100 / 0.75
-            width_px = ext_cx / px_to_emu(1)
-
-            def left_edge(candidate):
-                shift = {"middle": width_px / 2, "end": width_px}.get(candidate.anchor, 0)
-                return ctx_x(candidate.x, ctx) - shift
-
-            if explicit_box is not None and len(matches) > 1:
-                # A numeric point label can share its text with both axis ticks.
-                x = off_x / px_to_emu(1)
-                y = (off_y + ext_cy / 2) / px_to_emu(1) + font_px * 0.25
-                record = min(matches, key=lambda r: math.hypot(left_edge(r) - x, ctx_y(r.y, ctx) - y))
-                matches.remove(record)
-            else:
-                record = matches.popleft()
-            left_px = left_edge(record)
-            baseline_y = ctx_y(record.y, ctx)
-            bottom_px = baseline_y + font_px * 0.25
+            width_px = ext_cx / EMU_PER_PX
+            left_px = record.x - {"middle": width_px / 2, "end": width_px}.get(record.anchor, 0)
+            bottom_px = record.y + font_px * 0.25
             off_x = _powerpoint_emu_value(px_to_emu(left_px), "companion text x")
             off_y = _powerpoint_emu_value(px_to_emu(bottom_px - font_px * 1.6), "companion text y")
             ext_cy = px_to_emu(font_px * 1.6)
