@@ -40,6 +40,8 @@ from project_management.image_policy import design_image_sources, image_source_a
 from project_management.spec_blocks import (
     TEMPLATE_SPEC_NAME_RE as _TEMPLATE_SPEC_NAME_RE,
     image_resource_rows,
+    is_reference_heading,
+    markdown_lines,
     outline_mode,
     project_information,
     split_spec_blocks,
@@ -61,10 +63,13 @@ from svg_xml import (
     BOOLEAN_FIX,
     COMPONENT_ATTR,
     COMPONENT_FIX,
+    DIAGRAM_ATTR,
+    DIAGRAM_FIX,
     MERMAID_ATTR,
     MERMAID_FIX,
     boolean_stubs,
     component_stubs,
+    diagram_stubs,
     mermaid_stubs,
     is_svg_element,
 )
@@ -73,6 +78,7 @@ from typography_summary import format_typography, summarize_svg_typography
 
 from . import (
     diagnostics,
+    frame_density,
     image_occlusion,
     image_references,
     line_geometry,
@@ -430,11 +436,13 @@ try:
     from svg_to_pptx.tspan_flattener import (
         classify_paragraph_block as _classify_paragraph_block,
         flatten_positional_tspans as _flatten_positional_tspans,
+        has_mergeable_leading_text as _has_mergeable_leading_text,
         nested_positional_tspan_errors as _nested_positional_tspan_errors,
     )
 except ImportError:
     _classify_paragraph_block = None
     _flatten_positional_tspans = None
+    _has_mergeable_leading_text = None
     _nested_positional_tspan_errors = None
 
 try:
@@ -578,6 +586,9 @@ _MORPH_STAGING_ATTR = 'data-pptx-morph-staging'
 _BOUNDS_OVERFLOW_TOLERANCE = 1.0
 _BOUNDS_OVERFLOW_ERROR_RATIO = 0.05
 _ROUNDTRIP_TEXT_CALIBRATION_CAP = 0.10
+# A missing advance alone says nothing about glyph coverage. Limit this
+# cross-platform advisory to symbols known to depend on font fallback.
+_HIGH_RISK_SYMBOLS = frozenset('↗↘↖↙➔➜➝➞➡➢➣➤▸▹◂◃▪▫')
 _PARAGRAPH_LINE_GAP_MIN_RATIO = 0.9
 _PARAGRAPH_LINE_GAP_MAX_RATIO = 2.05
 _PARAGRAPH_LINE_X_TOLERANCE = 0.5
@@ -3068,12 +3079,20 @@ class SVGQualityChecker:
                 if raw_marker and raw_marker != 'none':
                     marker_counts[position] += 1
 
-        image_receipt = self._carrier_image_receipt(root)
+        working_root, working_parents, images = self._visible_image_elements(root)
+        image_receipt = self._carrier_image_receipt(working_root, working_parents, images)
+        viewbox = _parse_viewbox_values(root.get('viewBox', ''))
+        framing_canvas = (
+            (viewbox[0], viewbox[1], viewbox[2], viewbox[3])
+            if viewbox and viewbox[2] > 0 and viewbox[3] > 0
+            else (0.0, 0.0, 1280.0, 720.0)
+        )
         result['info']['carrier_receipt'] = {
             'text_elements': text_count,
             'images': image_receipt,
             'icons': icon_count,
             'effects': self._carrier_effect_receipt(root, parent_by_id),
+            'framing': frame_density.analyze_page_framing(working_root, working_parents, framing_canvas),
             'geometry': {
                 'svg_elements': dict(geometry_counts),
                 'preset_shapes': sum(preset_names.values()),
@@ -3311,9 +3330,13 @@ class SVGQualityChecker:
             # Contract checks own malformed geometry and its diagnostics.
             return False
 
-    def _carrier_image_receipt(self, root: ET.Element) -> Dict:
+    def _carrier_image_receipt(
+        self,
+        working_root: ET.Element,
+        parent_by_id: Dict[int, ET.Element],
+        images: List[ET.Element],
+    ) -> Dict:
         """Summarize visible placements, image treatments and frame share."""
-        working_root, parent_by_id, images = self._visible_image_elements(root)
         viewbox = _parse_viewbox_values(working_root.get('viewBox') or '')
         canvas_area = (
             abs(viewbox[2] * viewbox[3])
@@ -4103,7 +4126,12 @@ class SVGQualityChecker:
         leads_with_inline_run = (
             cls._is_tspan(children[0]) and not cls._is_line_tspan(children[0])
         )
-        if (text_el.text or '').strip() or leads_with_inline_run:
+        has_leading = (
+            _has_mergeable_leading_text(text_el)
+            if _has_mergeable_leading_text is not None
+            else bool((text_el.text or '').strip() or leads_with_inline_run)
+        )
+        if has_leading:
             if _classify_paragraph_block is None:
                 return None
             paragraph = _classify_paragraph_block(
@@ -5435,7 +5463,8 @@ class SVGQualityChecker:
         exempt_attrs = (
             'data-pptx-visual-spec',
             'data-pptx-mermaid',
-            'data-pptx-diagram',
+            DIAGRAM_ATTR,
+            DIAGRAM_ATTR + '-expanded',
             'data-pptx-connector',
             'data-pptx-component',
             'data-pptx-icon',
@@ -5574,7 +5603,8 @@ class SVGQualityChecker:
         exempt_attrs = (
             'data-pptx-visual-spec',
             'data-pptx-mermaid',
-            'data-pptx-diagram',
+            DIAGRAM_ATTR,
+            DIAGRAM_ATTR + '-expanded',
             'data-pptx-connector',
             'data-pptx-component',
             'data-pptx-icon',
@@ -5913,8 +5943,8 @@ class SVGQualityChecker:
             graphic = (
                 native or diagram or role in {'chart', 'table', 'diagram'} or name.endswith('-chartarea')
                 or node.get(SEMANTIC_OBJECT_ATTRIBUTE) == SEMANTIC_TABLE_KIND
-                or any(key in node.attrib for key in ('data-pptx-visual-spec', 'data-pptx-diagram',
-                                                      'data-pptx-mermaid', 'data-pptx-component'))
+                or any(key in node.attrib for key in ('data-pptx-visual-spec', DIAGRAM_ATTR,
+                                                      DIAGRAM_ATTR + '-expanded', MERMAID_ATTR, COMPONENT_ATTR))
             )
             decoration = role == 'decoration' and (tag in {'rect', 'line', 'path', 'polyline'} or bool(preset))
             if not graphic and not decoration and tag != 'image' and cls._container_exempt(node):
@@ -7112,6 +7142,7 @@ class SVGQualityChecker:
         for stubs, attr, rule, fix in (
             (component_stubs, COMPONENT_ATTR, 'unexpanded_component', COMPONENT_FIX),
             (mermaid_stubs, MERMAID_ATTR, 'unexpanded_mermaid', MERMAID_FIX),
+            (diagram_stubs, DIAGRAM_ATTR, 'unexpanded_diagram', DIAGRAM_FIX),
             (boolean_stubs, BOOLEAN_ATTR, 'unexpanded_boolean', BOOLEAN_FIX),
         ):
             for elem in stubs(root):
@@ -8177,6 +8208,7 @@ class SVGQualityChecker:
         *,
         geo_map_names: frozenset[str] = frozenset(),
         svg_path: Path | None = None,
+        glyph_risks: dict[str, set[str]] | None = None,
     ):
         """Classify painted runs while retaining the table owner for advisory checks."""
         if not (_resolve_project_font_sizes and _font_px_to_hpt and _split_project_text_clusters):
@@ -8231,6 +8263,27 @@ class SVGQualityChecker:
             box = cls._estimated_text_bounds(node, parents, sizes, spacings, polygons=polygons)
             return box is not None and any(region.contains(box) for region in map_frames)
 
+        def record_glyph_risk(node, raw, family):
+            if glyph_risks is None or _HIGH_RISK_SYMBOLS.isdisjoint(raw):
+                return
+            from svg_to_pptx.drawingml.utils import get_font_advances, parse_font_family
+
+            face = parse_font_family(family or '', root.get('lang'))['latin']
+            weight = _effective_presentation_value(node, 'font-weight', parents) or 'normal'
+            style = _effective_presentation_value(node, 'font-style', parents) or 'normal'
+            try:
+                weight = _parse_project_font_weight(weight.strip().lower()).canonical
+            except ValueError:
+                return  # Invalid weights belong to the text property checks.
+            advances = get_font_advances(face, weight, style.strip().lower())
+            # Leave unmeasured custom and symbol faces alone. Consolas and
+            # some YaHei / Segoe UI styles have no bundled advance table.
+            if advances is None and face.casefold() not in {'consolas', 'microsoft yahei', 'segoe ui'}:
+                return
+            uncovered = _HIGH_RISK_SYMBOLS.intersection(raw).difference(advances or ())
+            if uncovered:
+                glyph_risks.setdefault(face, set()).update(uncovered)
+
         def painted_run(node, raw, table, category, position):
             if (
                 not raw or not raw.strip()
@@ -8245,7 +8298,9 @@ class SVGQualityChecker:
                 _, y = _transform_point(matrix, *position) if matrix is not None else position
                 if y >= strip_y:
                     category = 'footer_source'
-            yield size, raw, table, category, cls._resolved_font_family(node, parents)
+            family = cls._resolved_font_family(node, parents)
+            record_glyph_risk(node, raw, family)
+            yield size, raw, table, category, family
 
         def visit(node, table=None, category='body', position=None, in_map_container=False):
             tag = _local_name(node)
@@ -8316,14 +8371,17 @@ class SVGQualityChecker:
             if cumulative * 2 > total:
                 return (lower + size) / 2
 
-    def _record_typography(self, root: ET.Element, svg_path: Path, table_pt: float = 0.0, content: str = ''):
+    def _record_typography(
+        self, root: ET.Element, svg_path: Path, table_pt: float = 0.0, content: str = '',
+        *, glyph_risks: dict[str, set[str]] | None = None,
+    ):
         """Share the visible-run scan with readability checks where they apply."""
         groups = defaultdict(Counter)
         authored_body = Counter()
         small_runs = defaultdict(list)
         geo_map_names = self._registered_geo_map_names(svg_path)
         for size_px, raw, table, category, family in self._readability_runs(
-            root, content, geo_map_names=geo_map_names, svg_path=svg_path,
+            root, content, geo_map_names=geo_map_names, svg_path=svg_path, glyph_risks=glyph_risks,
         ):
             pt = _font_px_to_hpt(size_px) / 100
             chars = sum(not ch.isspace() for ch in _split_project_text_clusters(raw))
@@ -8386,7 +8444,19 @@ class SVGQualityChecker:
         reading = mode in {'text', 'handout'}
         limits = _READING_LIMITS['text' if reading else mode]
         small_pt, limit_pct, table_pt = limits.small_pt, limits.limit_pct, limits.table_pt
-        counts, body_counts, authored_body, small_runs = self._record_typography(root, svg_path, table_pt, content)
+        glyph_risks = {}
+        counts, body_counts, authored_body, small_runs = self._record_typography(
+            root, svg_path, table_pt, content, glyph_risks=glyph_risks,
+        )
+        if glyph_risks:
+            symbols = sorted(set().union(*glyph_risks.values()))
+            detail = ', '.join(f'{ch} (U+{ord(ch):04X})' for ch in symbols)
+            hint = 'Use ASCII, standard arrows (→ ← ↑ ↓) or bundled SVG icons via g.icon(...).'
+            diagnostics.record(
+                result, 'warning', f'Missing glyph risk with {", ".join(glyph_risks)}: {detail}. {hint}',
+                rule='missing_glyph_risk', repair_kind='layout_decision', fix_hint=hint,
+                metrics={'symbols_by_font': {face: sorted(chars) for face, chars in glyph_risks.items()}},
+            )
         self._check_body_readability(body_counts, authored_body, svg_path, result, mode, limits)
         total = sum(counts.values())
         small = sum(count for pt, count in counts.items() if pt < small_pt)
@@ -10853,12 +10923,21 @@ class SVGQualityChecker:
             r'^[ \t]*[-*+][ \t]+(?:\*\*|__)?Images?[ \t]*\(binding\)(?:\*\*|__)?[ \t]*[:：](.+)$',
             re.IGNORECASE | re.MULTILINE,
         )
+        if outline_mode(spec_text) == 'unrestricted':
+            return {}
         bound: dict[int, set[str]] = {}
+        outline_is_reference = False
         for block in split_spec_blocks(spec_text).blocks:
-            if block.kind != 'slide':
+            if block.kind == 'outline':
+                outline_is_reference = is_reference_heading(block.title)
+                continue
+            if block.kind != 'slide' or outline_is_reference:
                 continue
             number = int(block.key.split(':')[1].partition('~')[0])
-            for match in binding_re.finditer(spec_text, block.start, block.end):
+            for _, line in markdown_lines(spec_text[block.start:block.end]):
+                match = binding_re.fullmatch(line)
+                if not match:
+                    continue
                 if file_re is not None:
                     bound.setdefault(number, set()).update(file_re.findall(match[1]))
                 if unregistered is not None:
@@ -12525,11 +12604,18 @@ class SVGQualityChecker:
             else []
         )
         relationships = self._relationship_page_counts(checked)
+        framing_entries = [
+            (str(result.get('file') or ''), result['info']['carrier_receipt']['framing'])
+            for result in checked
+            if result['info']['carrier_receipt'].get('framing')
+        ]
+        framing_summary = frame_density.summarize_deck_framing(framing_entries)
         return {
             'scope': 'informational-not-a-quota',
             'pages': len(checked),
             'totals': dict(totals),
             'pages_with': dict(pages_with),
+            'framing': framing_summary,
             'relationship_pages': relationships['named'] if relationships is not None else None,
             'relationship_none_pages': relationships['none'] if relationships is not None else None,
             'relationship_unparsed_pages': relationships['unparsed'] if relationships is not None else None,
@@ -12602,6 +12688,20 @@ class SVGQualityChecker:
             f"page-frame elements {totals['page_frame_elements']} | "
             f"marker uses {totals['marker_uses']}"
         )
+        framing = receipt.get('framing')
+        if framing:
+            rep = len(framing.get('repeated_panel_pages') or [])
+            print(
+                f"  Framing: content panels {framing['content_panels']} "
+                f"({framing['content_per_slide']}/slide) | "
+                f"stroked {framing['stroked_panels']} ({framing['stroked_per_slide']}/slide) | "
+                f"enclosed text {framing['enclosed_text_pct']}% | "
+                f"repeated-panel pages {rep} | "
+                f"shared rules {framing['shared_rules']} | "
+                f"edge-bleed photos {framing['edge_bleed_photos']} | "
+                f"shared top header {framing['shared_top_header_pages']}/{framing['content_pages']} content pages | "
+                f"non-rectangular visual pages {framing['non_rect_visual_pages']}"
+            )
         pages_with = receipt['pages_with']
         if totals['image_placements']:
             fits = receipt['image_fit_modes']

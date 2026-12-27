@@ -11,6 +11,7 @@ background plus one native text group per reviewed block.
 
 Usage:
     python3 scripts/image_ocr.py scan <project_path> <page_image> [<page_image> ...] [--canvas WxH]
+    python3 scripts/image_ocr.py calibrate <project_path> --page <stem> [--font <stack>]
     python3 scripts/image_ocr.py merge-base <project_path> --page <stem> --inpainted <png> --out <png>
     python3 scripts/image_ocr.py text-layer <project_path> --page <stem> --base <png> --out <svg>
 
@@ -23,7 +24,7 @@ Dependencies:
     Pillow; rapidocr + onnxruntime (optional, scan only: pip install rapidocr onnxruntime)
 
 See workflows/profiles/image-to-pptx.md for when each command runs and
-scripts/docs/image-ocr.md for the JSON layout and placement rules.
+scripts/docs/image.md for the JSON layout and placement rules.
 """
 
 from __future__ import annotations
@@ -45,21 +46,20 @@ if str(_SCRIPTS_DIR) not in sys.path:
     sys.path.insert(0, str(_SCRIPTS_DIR))
 
 from console_encoding import configure_utf8_stdio  # noqa: E402
+from image_text_metrics import (  # noqa: E402
+    DEFAULT_FAMILY,
+    Line,
+    cluster_block_font_sizes,
+    color_distance,
+    estimate_block_font_size,
+    manual_font_size,
+    sample_ink_color,
+)
 
 OCR_DIR = "analysis/ocr"
 LOW_CONFIDENCE = 0.9
 RESIDUE_MIN_SCORE = 0.6
 INSTALL_HINT = "image_ocr.py scan needs rapidocr: pip install rapidocr onnxruntime"
-
-
-@dataclass
-class Line:
-    text: str
-    score: float
-    x: float
-    y: float
-    w: float
-    h: float
 
 
 @dataclass
@@ -119,25 +119,7 @@ def sample_ink(image: Image.Image, scale: float, line: Line) -> str:
     box = (int(line.x * scale), int(line.y * scale),
            max(int((line.x + line.w) * scale), int(line.x * scale) + 2),
            max(int((line.y + line.h) * scale), int(line.y * scale) + 2))
-    crop = image.crop(box).convert("RGB")
-    width, height = crop.size
-    border = [crop.getpixel((x, y)) for x in range(width) for y in (0, height - 1)]
-    border += [crop.getpixel((x, y)) for y in range(height) for x in (0, width - 1)]
-    background = tuple(statistics.median(channel) for channel in zip(*border))
-
-    def distance(pixel: tuple[int, ...]) -> float:
-        return sum((a - b) ** 2 for a, b in zip(pixel, background)) ** 0.5
-
-    pixels = list(crop.getdata())
-    far = max(distance(pixel) for pixel in pixels) or 1.0
-    ink = [pixel for pixel in pixels if distance(pixel) > 0.6 * far]
-    return "#" + "".join(f"{round(statistics.fmean(channel)):02X}" for channel in zip(*ink))
-
-
-def color_distance(first: str, second: str) -> float:
-    a = [int(first[i:i + 2], 16) for i in (1, 3, 5)]
-    b = [int(second[i:i + 2], 16) for i in (1, 3, 5)]
-    return sum((x - y) ** 2 for x, y in zip(a, b)) ** 0.5
+    return sample_ink_color(image.crop(box).convert("RGB"))
 
 
 def group_blocks(lines: list[Line], inks: dict[int, str]) -> list[list[Line]]:
@@ -175,7 +157,7 @@ def join_lines(lines: list[Line]) -> str:
 
 
 # ---------------------------------------------------------------------------
-# scan
+# scan / calibrate
 # ---------------------------------------------------------------------------
 
 def parse_canvas(value: str) -> tuple[int, int]:
@@ -183,7 +165,91 @@ def parse_canvas(value: str) -> tuple[int, int]:
         width, height = (int(part) for part in value.lower().split("x"))
     except ValueError as exc:
         raise argparse.ArgumentTypeError("canvas must look like 1280x720") from exc
+    if min(width, height) <= 0:
+        raise argparse.ArgumentTypeError("canvas dimensions must be positive")
     return width, height
+
+
+def _reviewed_size(block: dict, lines: list[Line]) -> float | None:
+    """Legacy scans have no provenance. Preserve any size the old estimator cannot reproduce."""
+    explicit = manual_font_size(block)
+    if explicit is not None:
+        return explicit
+    size = block.get("font_size")
+    if size and not block.get("font_size_source") and (not lines or size != estimate_font_size(lines)):
+        return size
+    return None
+
+
+def _retain_reviewed_blocks(path: Path, blocks: list[dict]) -> None:
+    """Carry a reviewed size only across identical line boxes, never by reading order alone."""
+    if not path.is_file():
+        return
+    previous = json.loads(path.read_text(encoding="utf-8"))
+    by_id = {block["id"]: block for block in blocks}
+    for old in previous["blocks"]:
+        lines = [Line.from_dict(row) for row in old["lines"]]
+        size = _reviewed_size(old, lines)
+        if size is None and not old.get("skip"):
+            continue
+        target = by_id.get(old["id"])
+        if not target or target["lines"] != old["lines"]:
+            raise ValueError(f"Reviewed block {old['id']} no longer matches the scan")
+        target.update(old)
+        if size is not None:
+            target.update(font_size=size, font_size_source="manual")
+
+
+def _calibrate_blocks(image: Image.Image, scale: float, blocks: list[dict], family: str) -> list[dict]:
+    """Update automatic sizes in the page evidence without rebuilding reviewed blocks."""
+    for block in blocks:
+        if block.get("skip") or not block.get("lines"):
+            continue
+        lines = [Line.from_dict(row) for row in block["lines"]]
+        manual = _reviewed_size(block, lines)
+        block.pop("auto_font_size", None)
+        if manual is not None:
+            block.update(font_size=manual, font_size_source="manual")
+            block.pop("font_size_confidence", None)
+            continue
+        estimate = estimate_block_font_size(
+            image, scale, lines, ink_hex=block.get("color"),
+            family=block.get("font_family", family), fallback_estimator=estimate_font_size,
+        )
+        block.update(font_size=estimate.font_size, font_size_source=estimate.source,
+                     font_size_confidence=estimate.confidence)
+    result = cluster_block_font_sizes(blocks, family=family)
+    for block in result:
+        if not block.get("skip") and block.get("font_size_source") in {"ink", "fallback"}:
+            # Snapshot the final clustered value so a direct font_size edit survives recalibration.
+            block["auto_font_size"] = block["font_size"]
+    return result
+
+
+def _write_page(path: Path, data: dict) -> None:
+    path.write_text(json.dumps(data, ensure_ascii=False, indent=1) + "\n", encoding="utf-8")
+
+
+def cmd_calibrate(args: argparse.Namespace) -> int:
+    """Measure reviewed line boxes directly from the source page without an OCR engine."""
+    project = Path(args.project_path).resolve()
+    if not args.page or Path(args.page).name != args.page:
+        print("Use a page stem such as --page 01.", file=sys.stderr)
+        return 1
+    path = project / OCR_DIR / f"{args.page}.json"
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+        canvas_w = data["canvas"][0]
+        if canvas_w <= 0:
+            raise ValueError("canvas width must be positive")
+        with Image.open(project / data["page_image"]) as image:
+            data["blocks"] = _calibrate_blocks(image, image.width / canvas_w, data["blocks"], args.font)
+        _write_page(path, data)
+    except (OSError, ValueError, KeyError, IndexError, TypeError) as exc:
+        print(f"Cannot calibrate {path.name}: {exc}. Check the OCR JSON and source image.", file=sys.stderr)
+        return 1
+    print(path.relative_to(project))
+    return 0
 
 
 def cmd_scan(args: argparse.Namespace) -> int:
@@ -216,29 +282,37 @@ def cmd_scan(args: argparse.Namespace) -> int:
         inks = {id(line): sample_ink(image, 1 / scale, line) for line in lines}
         blocks = []
         for number, group in enumerate(group_blocks(lines, inks), start=1):
-            blocks.append(Block(
+            blocks.append(asdict(Block(
                 id=f"t{number:02d}",
                 text=join_lines(group),
                 lines=group,
-                font_size=estimate_font_size(group),
+                font_size=estimate_font_size(group) if args.no_ink_metrics else 0.0,
                 color=inks[id(group[0])],
                 min_score=min(line.score for line in group),
-            ))
+            )))
+        out = out_dir / f"{page.stem}.json"
+        try:
+            _retain_reviewed_blocks(out, blocks)
+        except (OSError, ValueError, KeyError, TypeError) as exc:
+            print(f"Cannot replace {out.name}: {exc}. Use calibrate for reviewed OCR or a new page stem.",
+                  file=sys.stderr)
+            return 1
+        if not args.no_ink_metrics:
+            blocks = _calibrate_blocks(image, 1 / scale, blocks, DEFAULT_FAMILY)
         payload = {
             "page_image": str(page.relative_to(project)) if page.is_relative_to(project) else str(page),
             "canvas": [canvas_w, canvas_h],
             "page_pixels": list(image.size),
-            "blocks": [asdict(block) for block in blocks],
+            "blocks": blocks,
         }
-        out = out_dir / f"{page.stem}.json"
-        out.write_text(json.dumps(payload, ensure_ascii=False, indent=1) + "\n", encoding="utf-8")
-        low = [block for block in blocks if block.min_score < LOW_CONFIDENCE]
+        _write_page(out, payload)
+        low = [block for block in blocks if block["min_score"] < LOW_CONFIDENCE]
         print(f"{out.relative_to(project)}: {len(blocks)} block(s), {len(low)} low-confidence")
         for block in blocks:
-            flag = "?" if block.min_score < LOW_CONFIDENCE else " "
-            first = block.lines[0]
-            print(f"  {flag} {block.id} x={first.x} y={first.y} size={block.font_size} "
-                  f"{block.color} lines={len(block.lines)} | {block.text}")
+            flag = "?" if block["min_score"] < LOW_CONFIDENCE else " "
+            first = block["lines"][0]
+            print(f"  {flag} {block['id']} x={first['x']} y={first['y']} size={block['font_size']} "
+                  f"{block['color']} lines={len(block['lines'])} | {block['text']}")
     return 0
 
 
@@ -383,7 +457,8 @@ def cmd_text_layer(args: argparse.Namespace) -> int:
     blocks = [block for block in data["blocks"] if not block.get("skip")]
     body = family_stack(args.font)
     title = family_stack(args.title_font or args.font)
-    largest = max((block["font_size"] for block in blocks), default=0)
+    sizes = [manual_font_size(block) or block["font_size"] for block in blocks]
+    largest = max(sizes, default=0)
 
     out = project / args.out
     href = Path("..", base.relative_to(project)).as_posix() if out.parent.name == "svg_output" else base.as_posix()
@@ -397,15 +472,15 @@ def cmd_text_layer(args: argparse.Namespace) -> int:
     ]
     placed = []
     title_done = False
-    for block in blocks:
-        size = block["font_size"]
+    for block, size in zip(blocks, sizes):
         is_title = not title_done and size >= 0.85 * largest
         title_done = title_done or is_title
         lines = block["lines"]
         texts = [line["text"] for line in lines]
-        if is_monospace(title if is_title else body):
-            size = estimate_font_size([Line(text=l["text"], score=1, x=l["x"], y=l["y"], w=l["w"], h=l["h"])
-                                       for l in lines], mono_units)
+        if is_monospace(title if is_title else body) and block.get("font_size_source") != "ink":
+            rows = [Line.from_dict(line) for line in lines]
+            if _reviewed_size(block, rows) is None:
+                size = estimate_font_size(rows, mono_units)
         x = round(min(line["x"] for line in lines), 1)
         baselines = [round(line["y"] + line["h"] / 2 + 0.36 * size, 1) for line in lines]
         units = mono_units if is_monospace(title if is_title else body) else text_units
@@ -447,17 +522,26 @@ def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         description="OCR page images and write quick-restore text layers for Image to PPTX.",
         formatter_class=argparse.RawDescriptionHelpFormatter,
+        allow_abbrev=False,
     )
     sub = parser.add_subparsers(dest="command", required=True)
 
-    scan = sub.add_parser("scan", help="OCR page images into analysis/ocr/<stem>.json.")
+    scan = sub.add_parser("scan", allow_abbrev=False, help="OCR page images into analysis/ocr/<stem>.json.")
     scan.add_argument("project_path")
     scan.add_argument("pages", nargs="+", help="Page images, absolute or relative to the project.")
     scan.add_argument("--canvas", type=parse_canvas, default=(1280, 720),
                       help="Canvas size in px the coordinates map to (default 1280x720).")
+    scan.add_argument("--no-ink-metrics", action="store_true", help="Use only the legacy OCR box estimate.")
     scan.set_defaults(func=cmd_scan)
 
-    merge = sub.add_parser("merge-base", help="Composite an inpainted image into the source inside text boxes only.")
+    calibrate = sub.add_parser("calibrate", allow_abbrev=False, help="Recalculate sizes from reviewed OCR lines.")
+    calibrate.add_argument("project_path")
+    calibrate.add_argument("--page", required=True, help="Page image stem used by scan.")
+    calibrate.add_argument("--font", default=DEFAULT_FAMILY, help="Target font stack for width checks.")
+    calibrate.set_defaults(func=cmd_calibrate)
+
+    merge = sub.add_parser("merge-base", allow_abbrev=False,
+                           help="Composite an inpainted image into the source inside text boxes only.")
     merge.add_argument("project_path")
     merge.add_argument("--page", required=True, help="Page image stem used by scan.")
     merge.add_argument("--inpainted", required=True, help="Text-removed image, relative to the project.")
@@ -467,7 +551,8 @@ def build_parser() -> argparse.ArgumentParser:
                        help="Extracted layer whose area also takes inpainted pixels (repeatable; RGBA or flat key).")
     merge.set_defaults(func=cmd_merge_base)
 
-    layer = sub.add_parser("text-layer", help="Write a quick-restore page SVG from a base image and reviewed OCR.")
+    layer = sub.add_parser("text-layer", allow_abbrev=False,
+                           help="Write a quick-restore page SVG from a base image and reviewed OCR.")
     layer.add_argument("project_path")
     layer.add_argument("--page", required=True, help="Page image stem used by scan.")
     layer.add_argument("--base", required=True, help="Text-free base image, relative to the project.")

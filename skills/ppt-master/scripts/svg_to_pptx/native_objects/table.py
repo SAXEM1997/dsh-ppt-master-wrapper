@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any
 from xml.etree import ElementTree as ET
 
@@ -368,9 +368,10 @@ def _table_run(
                 f"Native PPTX table {label} font_family must be a string"
             )
         font_family = value["font_family"].strip()
-        if not font_family or "," in font_family:
+        parts = [part.strip() for part in font_family.split(",")]
+        if not font_family or any(not part for part in parts):
             raise RuntimeError(
-                f"Native PPTX table {label} font_family must be one typeface"
+                f"Native PPTX table {label} font_family must be a non-empty typeface or font stack"
             )
 
     languages: dict[str, str | None] = {}
@@ -688,18 +689,38 @@ def _table_cell_text_parts(cell: Any) -> list[str]:
     ]
 
 
+def _table_cell_text_variants(cell: Any) -> list[str]:
+    """Return per-line texts plus combined space/compact variants for SVG parity."""
+    cell_data = _cell_payload(cell)
+    paragraphs = _table_cell_paragraphs(cell_data)
+    raw_values = (
+        [paragraph.text for paragraph in paragraphs]
+        if paragraphs is not None
+        else ([str(cell_data["text"])] if cell_data.get("text") is not None else [])
+    )
+    all_lines: list[str] = []
+    derived: set[str] = set()
+    for raw in raw_values:
+        para_lines = [
+            text
+            for text in (_normalized_fallback_text(part) for part in raw.splitlines())
+            if text
+        ]
+        all_lines.extend(para_lines)
+        if len(para_lines) > 1:
+            derived.add(_normalized_fallback_text("".join(para_lines)))
+            derived.add(_normalized_fallback_text(" ".join(para_lines)))
+    if len(all_lines) > 1:
+        derived.add(_normalized_fallback_text("".join(all_lines)))
+        derived.add(_normalized_fallback_text(" ".join(all_lines)))
+    return all_lines + sorted(derived - set(all_lines))
+
+
 def _native_table_metadata_texts(table_rows: list[list[Any]]) -> dict[str, int]:
     counts: dict[str, int] = {}
     for row in table_rows:
         for cell in row:
-            parts = _table_cell_text_parts(cell)
-            variants = list(parts)
-            if len(parts) > 1:
-                variants.extend({
-                    _normalized_fallback_text("".join(parts)),
-                    _normalized_fallback_text(" ".join(parts)),
-                })
-            for text in variants:
+            for text in _table_cell_text_variants(cell):
                 counts[text] = counts.get(text, 0) + 1
     return counts
 
@@ -854,12 +875,7 @@ def _table_cell_at(
 
 
 def _table_cell_texts(cell: Any) -> set[str]:
-    parts = _table_cell_text_parts(cell)
-    texts = set(parts)
-    if len(parts) > 1:
-        texts.add(_normalized_fallback_text("".join(parts)))
-        texts.add(_normalized_fallback_text(" ".join(parts)))
-    return texts
+    return set(_table_cell_text_variants(cell))
 
 
 def _table_cell_parity_text_style(
@@ -896,6 +912,34 @@ def _table_cell_parity_text_style(
     return bold, color
 
 
+def _split_paragraph_lines(paragraph: _TableParagraph) -> tuple[_TableParagraph, ...]:
+    """Split a multiline paragraph into line-level paragraphs, preserving run styles."""
+    if "\n" not in paragraph.text and "\r" not in paragraph.text:
+        return (paragraph,)
+    source_runs = paragraph.runs or (_TableRun(paragraph.text),)
+    lines: list[list[_TableRun]] = [[]]
+    for run in source_runs:
+        parts = re.split(r"\r\n|\r|\n", run.text)
+        for idx, part in enumerate(parts):
+            if idx > 0:
+                lines.append([])
+            if part:
+                lines[-1].append(replace(run, text=part))
+    result: list[_TableParagraph] = []
+    for line_runs in lines:
+        line_text = "".join(run.text for run in line_runs)
+        if _normalized_fallback_text(line_text):
+            result.append(
+                _TableParagraph(
+                    line_text,
+                    paragraph.align,
+                    tuple(line_runs) if paragraph.runs is not None else None,
+                    paragraph.line_spacing_percent,
+                )
+            )
+    return tuple(result)
+
+
 def _table_cell_parity_style_gaps(
     cell: Any,
     record: _FallbackTextRecord,
@@ -907,16 +951,41 @@ def _table_cell_parity_style_gaps(
     paragraphs = _table_cell_paragraphs(cell_data)
     if paragraphs is None:
         paragraphs = (_TableParagraph(str(cell_data.get("text") or "")),)
-    # A fallback <text> can contain the whole cell or just one paragraph.
+    # A fallback <text> can contain the whole cell, one paragraph, or one line.
+    all_lines = [
+        line
+        for paragraph in paragraphs
+        for line in (_normalized_fallback_text(part) for part in paragraph.text.splitlines())
+        if line
+    ]
     joined_texts = {
-        _normalized_fallback_text(separator.join(paragraph.text for paragraph in paragraphs))
+        _normalized_fallback_text(separator.join(all_lines))
         for separator in ("", " ")
     }
     if record.text not in joined_texts:
-        matches = tuple(
-            paragraph for paragraph in paragraphs
-            if _normalized_fallback_text(paragraph.text) == record.text
-        )
+        def _paragraph_matches(paragraph: _TableParagraph) -> bool:
+            para_lines = [
+                line
+                for line in (_normalized_fallback_text(part) for part in paragraph.text.splitlines())
+                if line
+            ]
+            return record.text in {
+                _normalized_fallback_text(separator.join(para_lines))
+                for separator in ("", " ")
+            }
+
+        matches = tuple(paragraph for paragraph in paragraphs if _paragraph_matches(paragraph))
+        if not matches:
+            line_paragraphs = tuple(
+                line_paragraph
+                for paragraph in paragraphs
+                for line_paragraph in _split_paragraph_lines(paragraph)
+            )
+            matches = tuple(
+                line_paragraph
+                for line_paragraph in line_paragraphs
+                if _normalized_fallback_text(line_paragraph.text) == record.text
+            )
         paragraphs = matches[occurrence:occurrence + 1]
     cell_bold, cell_color = _table_cell_parity_text_style(cell_data)
     cell_color = cell_color or default_color
@@ -2127,7 +2196,10 @@ def _build_native_table(elem: ET.Element, ctx: ConvertContext, payload: dict[str
 
     grid_xml = "".join(f'<a:gridCol w="{width}"/>' for width in grid_widths)
     rows_xml: list[str] = []
+    source_rows: list[list[str]] = []
     for row_idx, row in enumerate(table_rows):
+        if ctx.native_expectations is not None:
+            source_rows.append([""] * col_count)
         is_header = row_idx < header_rows
         cells_xml: list[str] = []
         for col_idx, cell in enumerate(row):
@@ -2275,7 +2347,10 @@ def _build_native_table(elem: ET.Element, ctx: ConvertContext, payload: dict[str
                                 ),
                                 font_xml=(
                                     _font_face_xml(
-                                        run.font_family, theme_font_spec=theme_font_spec, exact_font_face=True,
+                                        run.font_family,
+                                        run.lang or language or ctx.primary_language,
+                                        theme_font_spec=theme_font_spec,
+                                        exact_font_face="," not in run.font_family,
                                     )
                                     if run.font_family else default_font_xml
                                 ),
@@ -2295,6 +2370,9 @@ def _build_native_table(elem: ET.Element, ctx: ConvertContext, payload: dict[str
                         f"<a:p>{paragraph_props}{text_run_xml}</a:p>"
                     )
                 paragraphs_xml = "".join(paragraph_parts)
+            if ctx.native_expectations is not None:
+                content = text if paragraphs is None else " ".join(p.text for p in paragraphs)
+                source_rows[row_idx][col_idx] = _normalized_fallback_text(content)
             available_height = row_heights[row_idx]
             if merge_region and not preserve_source_style:
                 available_height = sum(row_heights[row_idx:row_idx + merge_region.row_span])
@@ -2346,4 +2424,14 @@ def _build_native_table(elem: ET.Element, ctx: ConvertContext, payload: dict[str
 </a:graphicData>
 </a:graphic>
 </p:graphicFrame>'''
+    if ctx.native_expectations is not None:
+        ctx.native_expectations.append({
+            "kind": "table", "element_id": elem.get("id", ""), "shape_id": shape_id,
+            "rows": source_rows, "row_count": len(source_rows), "col_count": col_count,
+            "merges": [
+                {"row": region.row + 1, "col": region.col + 1,
+                 "row_span": region.row_span, "col_span": region.col_span}
+                for position, region in merge_layout.items() if position == (region.row, region.col)
+            ],
+        })
     return ShapeResult(xml=xml, bounds_emu=(off_x, off_y, off_x + ext_cx, off_y + ext_cy))
