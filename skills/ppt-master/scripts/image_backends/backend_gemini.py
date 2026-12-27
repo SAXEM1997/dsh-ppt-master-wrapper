@@ -2,15 +2,34 @@
 """
 Gemini Image Generation Backend
 
-Generates or edits images via the Google GenAI API (Gemini).
+Generates or edits images via the Google GenAI SDK (Gemini Developer API or Vertex AI).
 Used by image_gen.py as a backend module.
 
-Configuration keys:
-  GEMINI_API_KEY    (required)
-  GEMINI_BASE_URL   (optional) Custom API endpoint for proxy services
-  GEMINI_MODEL      (optional) Override default model (default: gemini-nano-banana-3)
-  GEMINI_BACKGROUND (optional) auto / opaque / transparent (Nano Banana 3+;
-                    requires google-genai>=3.8.0)
+Configuration keys (Gemini Developer API — default):
+  GEMINI_API_KEY       (required in Developer API mode)
+  GEMINI_BASE_URL      (optional) Custom API endpoint for proxy services
+  GEMINI_API_VERSION   (optional) API version override (default: v1beta)
+  GEMINI_MODEL         (optional) Override default model (default: gemini-nano-banana-3)
+  GEMINI_BACKGROUND    (optional) auto / opaque / transparent (Nano Banana 3+;
+                       requires google-genai>=3.8.0)
+
+Configuration keys (Vertex AI mode):
+  GEMINI_USE_VERTEXAI  (optional) true/1 to enable Vertex AI mode
+  GEMINI_VERTEX_PROJECT  (optional) GCP project ID (fallback: GOOGLE_CLOUD_PROJECT
+                         in the process environment or Application Default Credentials)
+  GEMINI_VERTEX_LOCATION (optional) Vertex AI region/location, e.g. global,
+                         us-central1, europe-west4, asia-northeast1, us, eu
+                         (fallback: GOOGLE_CLOUD_LOCATION in the process
+                         environment; default: global)
+  GEMINI_VERTEX_ENDPOINT (optional) Explicit regional or custom Vertex AI
+                         endpoint URL (base URL before the API version path)
+  GEMINI_VERTEX_API_KEY  (optional) Vertex AI API key for Express Mode
+                         (used instead of project/location/ADC)
+  GEMINI_API_VERSION   (optional) Vertex AI API version (default: v1beta1)
+  GEMINI_MODEL         (optional) Override default model (default: gemini-nano-banana-3)
+  GOOGLE_APPLICATION_CREDENTIALS (optional) ADC service account JSON key file path
+
+See scripts/docs/image.md for usage notes.
 
 Dependencies:
   pip install "google-genai>=3.8.0" Pillow
@@ -34,12 +53,15 @@ if __name__ == "__main__":
 
 import io
 import os
+import re
 import time
 import threading
+from urllib.parse import urlsplit, urlunsplit
 from google import genai
 from google.genai import types
 from image_backends import backend_common
 from image_backends.backend_common import (
+    BackendConfigurationError,
     EXT_TO_PIL_FORMAT,
     MAX_RETRIES,
     is_permanent_error,
@@ -384,10 +406,144 @@ def _reference_image_part(reference_image: str) -> types.Part:
 # ║  Image Generation and Editing                                   ║
 # ╚══════════════════════════════════════════════════════════════════╝
 
-def _generate_image(api_key: str, prompt: str,
+_API_VERSION_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
+_LOCATION_RE = re.compile(r"^[a-z0-9][a-z0-9-]*$")
+_TRAILING_VERSION_PATH_RE = re.compile(r"/v\d+(?:(?:alpha|beta)\d*)?$", re.IGNORECASE)
+
+
+def _env_value(name: str) -> str | None:
+    """Return a stripped non-empty environment value, or None if unset/blank."""
+    return os.environ.get(name, "").strip() or None
+
+
+def _reject_whitespace_env(name: str) -> None:
+    """Reject environment variables set to non-empty whitespace."""
+    raw = os.environ.get(name)
+    if raw is not None and raw != "" and not raw.strip():
+        raise BackendConfigurationError(
+            f"{name} cannot be whitespace-only; unset it or provide a valid value."
+        )
+
+
+def _parse_use_vertexai() -> bool:
+    """Parse GEMINI_USE_VERTEXAI strictly so typos do not silently route to Developer API."""
+    raw = os.environ.get("GEMINI_USE_VERTEXAI")
+    if raw is None or not raw.strip():
+        return False
+    normalized = raw.strip().lower()
+    if normalized in {"true", "1"}:
+        return True
+    if normalized in {"false", "0"}:
+        return False
+    raise BackendConfigurationError(
+        f"Invalid GEMINI_USE_VERTEXAI value {raw!r}. Use true/1 or false/0."
+    )
+
+
+def _validate_api_version(raw: str) -> str:
+    if not _API_VERSION_RE.fullmatch(raw):
+        raise BackendConfigurationError(
+            f"Invalid GEMINI_API_VERSION value {raw!r}. "
+            "Expected a single version segment such as v1beta, v1beta1, or v1."
+        )
+    return raw
+
+
+def _validate_vertex_endpoint(raw: str) -> str:
+    """Validate and normalize a root Vertex AI endpoint URL."""
+    parsed = urlsplit(raw)
+    if parsed.scheme not in {"http", "https"} or not parsed.hostname:
+        raise BackendConfigurationError(
+            f"Invalid GEMINI_VERTEX_ENDPOINT value {raw!r}. "
+            "Expected an http(s) root URL without credentials or query parameters."
+        )
+    if parsed.username is not None or parsed.password is not None:
+        raise BackendConfigurationError(
+            "GEMINI_VERTEX_ENDPOINT must not include user credentials."
+        )
+    if parsed.query or parsed.fragment:
+        raise BackendConfigurationError(
+            "GEMINI_VERTEX_ENDPOINT must be a root URL without query or fragment parameters."
+        )
+    trimmed_path = parsed.path.rstrip("/")
+    if _TRAILING_VERSION_PATH_RE.search(trimmed_path):
+        raise BackendConfigurationError(
+            "GEMINI_VERTEX_ENDPOINT must be the root URL before the API version path "
+            "(use GEMINI_API_VERSION to choose the version)."
+        )
+    return urlunsplit((parsed.scheme, parsed.netloc, trimmed_path, "", ""))
+
+
+def _safe_base_url_for_log(url: str) -> str:
+    """Strip credentials, query parameters, and fragments before logging a URL."""
+    parsed = urlsplit(url)
+    if not parsed.scheme or not parsed.hostname:
+        return "<configured>"
+    host = f"[{parsed.hostname}]" if ":" in parsed.hostname else parsed.hostname
+    netloc = f"{host}:{parsed.port}" if parsed.port is not None else host
+    return urlunsplit((parsed.scheme, netloc, parsed.path, "", ""))
+
+
+def _client_options() -> dict:
+    """Build Google Gen AI client options from the environment."""
+    use_vertexai = _parse_use_vertexai()
+    # Pin the Developer API to v1beta for image features and v1beta-only proxies.
+    default_version = "v1beta1" if use_vertexai else "v1beta"
+    _reject_whitespace_env("GEMINI_API_VERSION")
+    api_version = _validate_api_version(_env_value("GEMINI_API_VERSION") or default_version)
+    http_options = {"api_version": api_version}
+    options = {"vertexai": use_vertexai, "http_options": http_options}
+
+    if use_vertexai:
+        _reject_whitespace_env("GEMINI_VERTEX_ENDPOINT")
+        _reject_whitespace_env("GEMINI_VERTEX_API_KEY")
+        raw_endpoint = _env_value("GEMINI_VERTEX_ENDPOINT")
+        base_url = _validate_vertex_endpoint(raw_endpoint) if raw_endpoint else None
+        api_key = _env_value("GEMINI_VERTEX_API_KEY")
+        if api_key:
+            options["api_key"] = api_key
+        else:
+            _reject_whitespace_env("GEMINI_VERTEX_PROJECT")
+            _reject_whitespace_env("GEMINI_VERTEX_LOCATION")
+            project = _env_value("GEMINI_VERTEX_PROJECT")
+            if project is None:
+                _reject_whitespace_env("GOOGLE_CLOUD_PROJECT")
+                project = _env_value("GOOGLE_CLOUD_PROJECT")
+            location_raw = _env_value("GEMINI_VERTEX_LOCATION")
+            if location_raw is None:
+                _reject_whitespace_env("GOOGLE_CLOUD_LOCATION")
+                location_raw = _env_value("GOOGLE_CLOUD_LOCATION") or "global"
+            location = location_raw.lower()
+            if not _LOCATION_RE.fullmatch(location):
+                raise BackendConfigurationError(
+                    f"Invalid Vertex AI location {location_raw!r}. "
+                    "Expected a location ID such as global, us-central1, europe-west4, us, or eu."
+                )
+            if (base_url or _env_value("GOOGLE_VERTEX_BASE_URL")) and not project:
+                raise BackendConfigurationError(
+                    "GEMINI_VERTEX_PROJECT or GOOGLE_CLOUD_PROJECT is required when "
+                    "using a custom Vertex AI endpoint in ADC mode."
+                )
+            options["project"] = project
+            options["location"] = location
+    else:
+        base_url = _env_value("GEMINI_BASE_URL")
+        api_key = _env_value("GEMINI_API_KEY")
+        if not api_key:
+            raise BackendConfigurationError(
+                "No API key found. Set GEMINI_API_KEY in the current environment or a .env file."
+            )
+        options["api_key"] = api_key
+
+    if base_url:
+        http_options["base_url"] = base_url
+    return options
+
+
+def _generate_image(client_options: dict, prompt: str,
                     aspect_ratio: str = "1:1", image_size: str = "1K",
                     output_dir: str = None, filename: str = None,
-                    model: str = DEFAULT_MODEL, base_url: str = None,
+                    model: str = DEFAULT_MODEL,
                     reference_image: str = None,
                     background: str = None) -> str:
     """
@@ -399,12 +555,14 @@ def _generate_image(api_key: str, prompt: str,
     Raises:
         RuntimeError: When generation fails
     """
-    # Pin v1beta explicitly: google-genai 3.x switched its default api_version
-    # from v1beta to v1, which breaks v1beta-only proxies and image features.
-    http_options = {"api_version": "v1beta"}
-    if base_url:
-        http_options["base_url"] = base_url
-    client = genai.Client(api_key=api_key, http_options=http_options)
+    try:
+        client = genai.Client(**client_options)
+    except ValueError as exc:
+        if client_options.get("vertexai"):
+            raise BackendConfigurationError(
+                f"Vertex AI configuration error: {exc}"
+            ) from exc
+        raise
 
     image_config_kwargs = {
         "aspect_ratio": aspect_ratio,
@@ -427,10 +585,20 @@ def _generate_image(api_key: str, prompt: str,
     if reference_image is not None:
         contents.append(_reference_image_part(reference_image))
 
-    mode_label = "Proxy Mode" if base_url else "Official Mode"
+    base_url = client_options["http_options"].get("base_url")
+    api_version = client_options["http_options"].get("api_version")
+    if client_options["vertexai"]:
+        auth_mode = "Express" if client_options.get("api_key") else "ADC"
+        mode_label = f"Vertex AI Mode - {auth_mode}"
+    else:
+        mode_label = "Proxy Mode" if base_url else "Official Mode"
     print(f"[Gemini - {mode_label}]")
     if base_url:
-        print(f"  Base URL:     {base_url}")
+        print(f"  Base URL:     {_safe_base_url_for_log(base_url)}")
+    if client_options["vertexai"] and client_options.get("location"):
+        print(f"  Location:     {client_options['location']}")
+    if api_version:
+        print(f"  API Version:  {api_version}")
     print(f"  Model:        {model}")
     print(f"  Prompt:       {prompt[:120]}{'...' if len(prompt) > 120 else ''}")
     if reference_image is not None:
@@ -528,7 +696,10 @@ def generate(prompt: str,
     """
     Gemini image generation or image-to-image editing with automatic retry.
 
-    Reads credentials from the current process environment or a `.env` file:
+    Reads Gemini settings from the environment. Set GEMINI_USE_VERTEXAI=true
+    for the Vertex AI settings documented in scripts/docs/image.md.
+
+    Developer API settings:
       GEMINI_API_KEY
       GEMINI_BASE_URL
       GEMINI_MODEL (optional override)
@@ -550,13 +721,7 @@ def generate(prompt: str,
     Returns:
         Path of the saved image file
     """
-    api_key = os.environ.get("GEMINI_API_KEY")
-    base_url = os.environ.get("GEMINI_BASE_URL")
-
-    if not api_key:
-        raise ValueError(
-            "No API key found. Set GEMINI_API_KEY in the current environment or a .env file."
-        )
+    client_options = _client_options()
 
     if model is None:
         model = os.environ.get("GEMINI_MODEL") or DEFAULT_MODEL
@@ -593,9 +758,9 @@ def generate(prompt: str,
     last_error = None
     for attempt in range(max_retries + 1):
         try:
-            return _generate_image(api_key, prompt,
+            return _generate_image(client_options, prompt,
                                    aspect_ratio, image_size, output_dir,
-                                   filename, model, base_url, reference_image,
+                                   filename, model, reference_image,
                                    background=resolved_background)
         except Exception as e:
             last_error = e

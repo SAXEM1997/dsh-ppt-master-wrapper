@@ -353,13 +353,14 @@ def wrap_text(
 
 
 def wrap_text_with_joins(
-    text: str, *, size: float, max_width: float, **style: str | float,
+    text: str, *, size: float, max_width: float, balance_short_cjk: bool = False, **style: str | float,
 ) -> tuple[list[str], list[float], list[tuple[str, float]], list[bool]]:
     """Also report whether each soft wrap consumed a space before the next line."""
     lines, widths, oversized, joins = [], [], [], []
     units = _protected_units(text)
     wrapped = _wrap_units(
         units, max_width, lambda _, s: measure_text(s, size=size, **style), uniform_style=True,
+        balance_short_cjk=balance_short_cjk,
     )
     for start, line, width in wrapped:
         lines.append(line)
@@ -397,7 +398,7 @@ def cjk_orphan_length(previous: str, tail: str, *, display_title: bool = False) 
     return len(core) if len(''.join(previous.split())) >= minimum else 0
 
 
-def _wrap_units(units, max_width, measure, *, uniform_style=False):
+def _wrap_units(units, max_width, measure, *, uniform_style=False, balance_short_cjk=False):
     """Yield the start unit, text and measured width, preserving oversized units intact."""
     if not units:
         yield 0, '', 0.0
@@ -473,6 +474,15 @@ def _wrap_units(units, max_width, measure, *, uniform_style=False):
                 if (width * _PREFERRED_BREAK_MIN_FILL - 1e-6 <= measured <= max_width
                         and fit(split)[0] == len(units)):
                     line, width, end = shorter, measured, split
+            # Narrow table cells may have too little text for the prose rule.
+            # Keep at least two protected units on each side of the break.
+            if (balance_short_cjk and end == len(units) - 1 and end - start >= 3
+                    and all(re.fullmatch(r'[\u4e00-\u9fff]', u.lstrip(' ')) for u in units[-2:])
+                    and fit(end - 1)[0] == len(units)):
+                shorter = _joined_units(units, start, end - 1)
+                measured = candidate_width(start, shorter)
+                if measured <= max_width:
+                    line, width, end = shorter, measured, end - 1
         yield start, line, width
         start = end
 
@@ -624,10 +634,15 @@ def _outline_candidates(
     candidates = {name: [] for name in role_names}
     if not design_path.is_file():
         return candidates
+    from project_management.spec_blocks import is_reference_heading, outline_mode
+
+    raw_text = design_path.read_text(encoding='utf-8-sig')
+    if outline_mode(raw_text) == 'unrestricted':
+        return candidates
     sections = parse_markdown_artifact(design_path)
-    outline = next(
+    outline_sec = next(
         (
-            str(section.get('body', ''))
+            section
             for section in sections
             if re.match(
                 r'^IX\.[ \t]+Content Outline\b',
@@ -635,8 +650,11 @@ def _outline_candidates(
                 flags=re.IGNORECASE,
             )
         ),
-        '',
+        None,
     )
+    if outline_sec is None or is_reference_heading(str(outline_sec.get('heading', ''))):
+        return candidates
+    outline = str(outline_sec.get('body', ''))
     slide_matches = list(_SLIDE_HEADING_RE.finditer(outline))
     for slide_index, slide_match in enumerate(slide_matches):
         block_end = (

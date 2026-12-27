@@ -121,9 +121,11 @@ OpenAI backend notes:
 - Generation and edit responses print `Request ID` (from `x-request-id`) and token `Usage` (`text_in`/`image_in` from `input_tokens_details`, falling back to aggregate `in` when neither detail is present, plus `out` from `output_tokens`, and `total` from `total_tokens` when no input count is reported), and HTTP, invalid-JSON, and empty-data errors include `[request_id=...]` when the header is returned. Compatible endpoints that omit these fields still save images normally.
 
 Gemini backend notes:
-- `gemini-nano-banana-3` is the default Gemini model. Requests pin `api_version="v1beta"` so routing stays consistent across `google-genai` 2.x and 3.x (and `/v1beta`-only proxies), and send `thinking_level="MINIMAL"` for `gemini-nano-banana-3`, `gemini-nano-banana-2.1`, and `gemini-3.1-flash-image`.
+- `gemini-nano-banana-3` is the default model in both modes. Override it with `GEMINI_MODEL`, CLI `--model`, or manifest item `"model"`. The Developer API defaults to `v1beta` for compatibility with `/v1beta`-only proxies. Requests send `thinking_level="MINIMAL"` for `gemini-nano-banana-3`, `gemini-nano-banana-2.1`, and `gemini-3.1-flash-image`.
 - `GEMINI_BACKGROUND` (`auto` / `opaque` / `transparent`, overridden by `--background` or per-item `"background"`) is supported on `gemini-nano-banana-3` and requires Python 3.11+ and `google-genai>=3.8.0` (plain generation without `background` still runs on older Python 3.10-compatible `google-genai` releases). In single-image mode, explicit `opaque` and `transparent` require Pillow to verify the returned image alpha before saving, and any `.webp` output requires Pillow with WebP support; `--manifest` mode always requires Pillow to validate both new outputs and existing `Generated` files. Single-image calls without a recognized output extension (`.png`, `.jpg`, `.jpeg`, `.webp`, `.gif`, `.bmp`, `.tif`, `.tiff`) default to `.png`; when a recognized output extension is supplied, `transparent` accepts only `.png` or `.webp`. Inherited `GEMINI_BACKGROUND=auto` is ignored on older Gemini models.
 - Streaming skips `thought` parts, fails immediately without retries when a chunk reports an active `prompt_feedback.block_reason` (ignoring empty, `NONE`, `BLOCKED_REASON_UNSPECIFIED`, and `BLOCK_REASON_UNSPECIFIED` placeholders) or a policy/safety/recitation candidate `finish_reason` (`SAFETY`, `IMAGE_SAFETY`, `PROHIBITED_CONTENT`, `IMAGE_PROHIBITED_CONTENT`, `BLOCKLIST`, `SPII`, `RECITATION`, `IMAGE_RECITATION`, `MODEL_ARMOR`, or `JAILBREAK`) or when multiple final images are returned in one single-image call, and keeps empty, text-only (`finish_reason=STOP`), and `NO_IMAGE` outcomes retryable.
+- Set `GEMINI_USE_VERTEXAI=true` (`true`/`1` or `false`/`0`; explicit selection overrides `GOOGLE_GENAI_USE_VERTEXAI`) to use Vertex AI with `IMAGE_BACKEND=gemini`. For standard Vertex AI, configure `GEMINI_VERTEX_PROJECT` (or `GOOGLE_CLOUD_PROJECT`) and Application Default Credentials through an absolute `GOOGLE_APPLICATION_CREDENTIALS` path or `gcloud auth application-default login`. Set `GEMINI_VERTEX_LOCATION` for a regional or multi-regional endpoint (`global`, `us-central1`, `europe-west4`, `us`, `eu`; default `global`, matching any region in a full Vertex model resource path).
+- Set `GEMINI_VERTEX_API_KEY` for Vertex AI Express Mode. To override the SDK's Vertex AI endpoint, set `GEMINI_VERTEX_ENDPOINT` to a root `http(s)` URL before the API version path (without credentials, query parameters, or a trailing version segment); in ADC mode a custom endpoint requires `GEMINI_VERTEX_PROJECT` or `GOOGLE_CLOUD_PROJECT`. Vertex AI defaults to `v1beta1`. Use `GEMINI_API_VERSION` to override the API version in either mode.
 
 Example `.env` for Agnes AI through the OpenAI-compatible backend:
 
@@ -376,7 +378,8 @@ the install command and exits `2` when they are missing.
 
 ```bash
 pip install rapidocr onnxruntime
-python3 scripts/image_ocr.py scan <project_path> images/source-pages/01.png [...] --canvas 1280x720
+python3 scripts/image_ocr.py scan <project_path> images/source-pages/01.png [...] --canvas 1280x720 [--no-ink-metrics]
+python3 scripts/image_ocr.py calibrate <project_path> --page 01 [--font "Microsoft YaHei, Arial"]
 python3 scripts/image_ocr.py merge-base <project_path> --page 01 --inpainted images/01_inpainted.png \
   --out images/01_base.png [--pad 6]
 python3 scripts/image_ocr.py text-layer <project_path> --page 01 --base images/01_base.png \
@@ -398,7 +401,8 @@ separate blocks.
 | `id` | Stable `tNN` id in reading order; becomes the SVG group id |
 | `lines[]` | One entry per OCR line: `text`, `score`, `x`, `y`, `w`, `h` (canvas px). `text-layer` places exactly these line strings |
 | `text` | The joined lines, for reading only; editing it changes nothing |
-| `font_size` | 0.97 × median of line width ÷ advance units (CJK 1.0 em, capitals 0.68, other letters and digits 0.54, punctuation 0.36) over lines of at least four units, else line height ÷ 1.4 |
+| `font_size` | Ink-height estimate (`image_text_metrics.py`, local Otsu foreground separation + script glyph-ratio scaling + `text_measure` width check + same-tier peer clustering, rounded to 0.5 px), falling back to the legacy box/advance heuristic (`--no-ink-metrics` or low-confidence backgrounds). Manual edits are preserved via `font_size_source` / `auto_font_size` |
+| `font_size_source` / `font_size_confidence` | Optional provenance (`"ink"`, `"fallback"`, or `"manual"`) and Otsu separation confidence (`0.0–1.0`); `calibrate` refreshes automatic estimates from reviewed OCR boxes without needing `rapidocr` |
 | `color` | Mean ink color of the first line (pixels farther than 60% of the maximum distance from the line box's border median) |
 | `skip` | Absent by default; set `true` for text that belongs to an image (photo signage, product print, logo lettering) |
 
