@@ -196,6 +196,11 @@ def _validate_fragment(name, root):
         if errors:
             raise ValueError(f"{name}: invalid preset fragment: {'; '.join(errors)}")
     for node in root.iter():
+        if "data-pptx-preset" in node.attrib:
+            raise ValueError(
+                f"{name}: unexpanded data-pptx-preset. Use Draft.preset() or run "
+                "preset_shape_svg.py expand to create native preset atoms first."
+            )
         for child in node:
             if child.tag not in _CHILDREN.get(node.tag, ()):
                 raise ValueError(f"{name}: invalid <{child.tag}> inside <{node.tag}>")
@@ -454,7 +459,8 @@ def expand(path: Path) -> dict:
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description="Materialize project-local SVG components.")
     commands = parser.add_subparsers(dest="command", required=True)
-    commands.add_parser("describe", help="Print the manifest and instance contract as JSON")
+    schema = commands.add_parser("describe", help="Print the manifest and instance contract as JSON")
+    schema.add_argument("--compact", action="store_true", help="Print compact JSON (the default)")
     apply = commands.add_parser("expand", help="Expand explicit empty groups in svg_output")
     apply.add_argument("path", type=Path, help="Project directory or one svg_output slide")
     return parser

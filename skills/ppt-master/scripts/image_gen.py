@@ -353,8 +353,13 @@ def _print_backend_resolution() -> None:
 
 
 def _print_backend_list(override: str | None = None) -> None:
-    """Print supported backends grouped by support tier."""
-    print("Supported image backends:\n")
+    """Print resolved Path A status first, then supported backends grouped by tier."""
+    if override:
+        print(f"Resolved backend: {override}")
+        print("Configuration source: --backend")
+    else:
+        _print_backend_resolution()
+    print("\nSupported image backends:\n")
     tiers = ("core", "extended", "experimental")
     for tier in tiers:
         print(f"{tier.upper()}:")
@@ -377,11 +382,6 @@ def _print_backend_list(override: str | None = None) -> None:
             )
         print()
     print("Recommendation: prefer CORE backends for everyday PPT generation.")
-    if override:
-        print(f"Resolved backend: {override}")
-        print("Configuration source: --backend")
-    else:
-        _print_backend_resolution()
 
 
 def _backend_arg(value: str) -> str:
@@ -814,7 +814,7 @@ def load_manifest(path: str) -> dict:
         if has_slice_grid:
             slice_grid = item["slice_grid"]
             grid_match = (
-                re.fullmatch(r"([1-9]\d*)[xX]([1-9]\d*)", slice_grid.strip())
+                re.fullmatch(r"([1-9]\d*)\s*[xX×]\s*([1-9]\d*)", slice_grid.strip())
                 if isinstance(slice_grid, str)
                 else None
             )
@@ -1507,14 +1507,14 @@ def main() -> None:
         )
     )
     parser.add_argument(
-        "--aspect_ratio", default="1:1", type=_aspect_ratio_arg,
+        "--aspect_ratio", "--aspect-ratio", default=None, type=_aspect_ratio_arg,
         help=(
             "Requested aspect ratio, any positive W:H (e.g. 16:9, 4:1, 1.85:1). "
             "Each backend outputs the nearest size its model allows. Default: 1:1."
         )
     )
     parser.add_argument(
-        "--image_size", default=None,
+        "--image_size", "--image-size", default=None,
         help=(
             f"Image size. Choices: {ALL_IMAGE_SIZES}. Default depends on the "
             "backend and is shown by --list-backends. (case-insensitive)"
@@ -1593,6 +1593,18 @@ def main() -> None:
     )
 
     args = parser.parse_args()
+
+    if args.manifest:
+        for option, value, field in (
+            ("positional prompt", args.prompt, "prompt"),
+            ("--filename", args.filename, "filename"),
+            ("--aspect_ratio / --aspect-ratio", args.aspect_ratio, "aspect_ratio"),
+        ):
+            if value is not None:
+                parser.error(
+                    f"{option} is single-image mode only and cannot be combined with --manifest. "
+                    f"Set '{field}' per item in image_prompts.json."
+                )
 
     if args.filename is not None:
         try:
@@ -1745,7 +1757,7 @@ def main() -> None:
 
     gen_kwargs = {
         "prompt": prompt,
-        "aspect_ratio": args.aspect_ratio,
+        "aspect_ratio": args.aspect_ratio or "1:1",
         "image_size": image_size,
         "output_dir": args.output,
         "filename": args.filename,

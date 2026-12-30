@@ -488,6 +488,23 @@ class DiagramFragmentTests(unittest.TestCase):
         self.assertFalse((self.project / "escape.svg").exists())
         self.assertEqual({p.name for p in folder.iterdir()}, {"one.svg", "two.svg"})
 
+    def test_batch_uses_safe_ids_only_for_missing_keys(self) -> None:
+        objects = [_spec(), _spec(key="FLOW"), _spec(id="bad:name"), _spec(id="../escape"),
+                   _spec(key=None), _spec(key=""), _spec(key="valid", id="other:name")]
+        folder = self.project / "fragments"
+        code, out, err = _invoke("batch", "--input", "-", "--output-dir", str(folder),
+                                 stdin=json.dumps(objects))
+        self.assertEqual((code, err), (1, ""))
+        results = json.loads(out)["results"]
+        self.assertEqual((results[0]["key"], results[0]["status"]), ("flow", "ok"))
+        self.assertIn("Duplicate key", results[1]["error"])
+        for result in results[2:-1]:
+            self.assertIn("filename-safe", result["error"])
+        self.assertEqual({p.name for p in folder.iterdir()}, {"flow.svg", "valid.svg"})
+        self.assertEqual(ET.parse(folder / "flow.svg").getroot().get("id"), "flow")
+        self.assertEqual(ET.parse(folder / "valid.svg").getroot().get("id"), "other:name")
+        self.assertFalse((self.project / "escape.svg").exists())
+
     def _render(self, spec: dict) -> tuple[ET.Element, dict]:
         code, svg, stderr = _invoke("render", "--input", "-", "--json-summary", stdin=json.dumps(spec))
         self.assertEqual(code, 0, stderr)
@@ -655,6 +672,41 @@ class DiagramFragmentTests(unittest.TestCase):
         self.assertTrue(diagnostic["issues"])
         return diagnostic
 
+    def test_partial_theme_defaults_follow_surface_and_reach_svg(self) -> None:
+        for custom, surface, text, secondary, border in (
+            ({"accent": "#097e74"}, "#FFFFFF", "#103145", "#475568", "#B7C7D2"),
+            ({"bg": "#0f172a", "accent": "#38BDF8"}, "#0F172A", "#F8FAFC", "#CBD5E1", "#64748B"),
+        ):
+            with self.subTest(custom=custom):
+                spec = _spec(theme=custom)
+                theme = diagram_fragment_svg.parse_spec(spec).theme
+                self.assertEqual((theme.surface, theme.accent), (surface, custom["accent"].upper()))
+                self.assertEqual((theme.text, theme.secondary_text), (text, secondary))
+                self.assertEqual((theme.border, theme.connector), (border, border))
+                self.assertEqual((theme.title_size, theme.body_size), (24, 18))
+                self.assertTrue(theme.font_family)
+                self.assertEqual(theme.title_font_family, theme.font_family)
+                root, _ = self._render(spec)
+                self.assertEqual(root.find(".//rect").get("fill"), surface)
+                self.assertTrue({text, secondary} <= {t.get("fill") for t in root.iter("text")})
+        self._render(_spec(theme={}))
+
+    def test_theme_preserves_explicit_overrides_and_validates_before_inheritance(self) -> None:
+        custom = dict(surface="#0F172A", font_family="Arial", title_size=26, body_size=17,
+                      text="#112233", secondary_text="#123456", connector="#ABCDEF")
+        for fields in (custom, _spec()["theme"]):
+            theme = diagram_fragment_svg.parse_spec(_spec(theme=fields)).theme
+            for key, value in fields.items():
+                self.assertEqual(getattr(theme, key), value)
+        partial = diagram_fragment_svg.parse_spec(_spec(theme=custom)).theme
+        self.assertEqual((partial.title_font_family, partial.border), ("Arial", "#ABCDEF"))
+        for field, value in (("bg", "black"), ("surface", None), ("accent", "#abc"), ("text", ""),
+                             ("secondary_text", False), ("border", "#12345Z"), ("connector", 0),
+                             ("title_size", 0), ("body_size", -2), ("body_size", True), ("font_family", "")):
+            with self.subTest(field=field, value=value):
+                error = self._error(_spec(theme={**custom, field: value}))
+                self.assertIn(f"theme.{field}", error["issues"][0]["message"])
+
     def test_host_typography_preserves_measured_text_frames(self) -> None:
         card = {"id": "a", "title": "Sample with long title", "body": "Body text for card"}
         root, _ = self._render(_spec(frame=[60, 60, 450, 300], direction="vertical",
@@ -767,6 +819,25 @@ class DiagramFragmentTests(unittest.TestCase):
         self.assertEqual((code, err), (0, ""))
         self.assertEqual(json.loads(out), {"items": expected})
 
+    def test_compact_describe_examples_render_for_every_kind(self) -> None:
+        full = json.loads(_invoke("describe")[1])
+        catalog = json.loads(_invoke("describe", "--compact")[1])["items"]
+        self.assertEqual(set(catalog), set(diagram_fragment_svg.INPUTS))
+        for kind, card in catalog.items():
+            with self.subTest(kind=kind):
+                code, out, err = _invoke("describe", kind, "--compact")
+                self.assertEqual((code, err), (0, ""))
+                self.assertEqual(json.loads(out), card)
+                self.assertLess(len(out), len(_invoke("describe", kind)[1]))
+                self.assertEqual(card["variants"], full[kind].get("variant", []))
+                self.assertEqual(card["example"]["kind"], kind)
+                self.assertEqual(set(card["required"]), set(card["example"]))
+                self._render(card["example"])
+        self.assertIn("item_style", catalog["sequence"]["required"])
+        self.assertNotIn("item_style", catalog["relation"]["required"])
+        pair = json.loads(_invoke("describe", "sequence", "grid", "--compact")[1])
+        self.assertEqual(pair, {"items": {k: catalog[k] for k in ("sequence", "grid")}})
+
     def test_describe_unknown_kind_never_prints_partial_schemas(self) -> None:
         out, err = io.StringIO(), io.StringIO()
         with redirect_stdout(out), redirect_stderr(err), self.assertRaises(SystemExit) as caught:
@@ -818,6 +889,24 @@ class DiagramFragmentTests(unittest.TestCase):
         code, out, err = _invoke("render", "--input", "-", "--check-only", stdin=payload)
         self.assertEqual((code, err), (0, ""))
         self.assertEqual(json.loads(out), self._render(spec)[1])
+
+    def test_render_output_matches_stdout_and_respects_check_only(self) -> None:
+        payload = json.dumps(_spec())
+        args = ("render", "--input", "-", "--json-summary")
+        code, svg, summary = _invoke(*args, stdin=payload)
+        self.assertEqual(code, 0, summary)
+        for flag in ("-o", "--output"):
+            with self.subTest(flag=flag):
+                path = self.project / f"流程{flag}.svg"
+                write = (*args, flag, str(path))
+                self.assertEqual(_invoke(*write, "--check-only", stdin=payload), (0, summary, summary))
+                self.assertFalse(path.exists())
+                self.assertEqual(_invoke(*write, stdin=payload), (0, "", summary))
+                self.assertEqual(path.read_text(encoding="utf-8"), svg)
+                self.assertEqual(_invoke(*write, stdin="{}")[:2], (2, ""))
+                self.assertEqual(path.read_text(encoding="utf-8"), svg)
+        code, out, err = _invoke(*args, "-o", str(self.project), stdin=payload)
+        self.assertEqual((code, out, json.loads(err)["status"]), (2, "", "error"))
 
     def test_horizontal_content_equal_and_multiline_native_text(self) -> None:
         root, summary = self._render(_spec())
@@ -1932,6 +2021,38 @@ class DiagramFragmentTests(unittest.TestCase):
         old = _cycle(variant="segmented-ring")
         self.assertEqual(self._render(old)[1], self._render(dict(old, label_mode="outside"))[1])
 
+    def test_cramped_outside_ring_suggests_inside_without_changing_the_requested_layout(self) -> None:
+        spec = _cycle(variant="segmented-ring", frame=[0, 0, 620, 500], theme={"title_size": 32, "body_size": 24})
+        error = self._error(spec)
+        self.assertEqual(error, self._error(dict(spec, label_mode="outside")))
+        self.assertIn({"message": "layout exceeds frame"}, error["issues"])
+        self.assertIn('"label_mode": "inside"', error["fix_hint"])
+        self.assertIn('"ring"', error["fix_hint"])
+        size = error["min_required"]
+        self.assertGreater(size["width"], 620)
+        self._render(dict(spec, frame=[0, 0, size["width"], size["height"]]))
+        self._render(dict(spec, label_mode="inside"))
+
+        code, out, err = _invoke("batch", "--input", "-", "--check-only", stdin=json.dumps([spec]))
+        self.assertEqual((code, err), (1, ""))
+        result = json.loads(out)["results"][0]
+        self.assertIn(error["fix_hint"], result["error"])
+        self.assertEqual(result["min_required"], size)
+        page = self.project / "svg_output/01_flow.svg"
+        page.write_bytes(_diagram_page(_diagram_stub(spec)))
+        code, _, err = _invoke("expand", str(self.project), "--check")
+        self.assertEqual(code, 2)
+        self.assertIn(error["fix_hint"], json.loads(err)["error"])
+
+    def test_compact_hints_apply_only_to_known_alternatives(self) -> None:
+        frame = [0, 0, 20, 10]
+        for spec, alternative in ((_cycle(variant="circle-arrows"), "ring"),
+                                  (_quadrant(variant="quarter-circular"), "grid")):
+            error = self._error(dict(spec, frame=frame))
+            self.assertIn(f'"variant": "{alternative}"', error["fix_hint"])
+        for spec in (_cycle(variant="segmented-ring", label_mode="inside"), _spec()):
+            self.assertNotIn("fix_hint", self._error(dict(spec, frame=frame)))
+
     def test_wave_two_overflow_fails_closed_and_retries_at_reported_size(self) -> None:
         for spec in (_spec(kind="grid", item_style="badge-card"), _columns(), _columns(variant="pillar-cards"),
                      _compare(variant="opposing-arrows"), _compare(variant="venn", center_label="Both"),
@@ -2583,6 +2704,58 @@ class DiagramFragmentTests(unittest.TestCase):
                 self.assertIn("PowerPoint", self._error(case)["issues"][0]["message"])
         self._render(_spec(frame=[4876, 5226, 500, 150], nodes=nodes))
 
+    def test_fixed_layouts_render_like_their_declared_style_defaults(self) -> None:
+        schema = json.loads(_invoke("describe")[1])
+        tracks = ("roadmap", "ascending-steps", "zigzag-diamonds", "winding-road", "ribbon-overlap")
+        fixtures = [
+            *(_spec(variant=name, nodes=_cycle(4)["nodes"]) for name in tracks),
+            _cycle(4, variant="segmented-ring"), _cycle(4, variant="segmented-ring", label_mode="inside"),
+            _quadrant(variant="quarter-circular"), _pyramid(), _pyramid(label_mode="inside"),
+            _wave_three()["architecture"],
+            *(_compare(variant=name) for name in ("mirror-bars", "opposing-arrows", "venn")),
+        ]
+        for spec in fixtures:
+            kind, variant = spec["kind"], spec.get("variant")
+            with self.subTest(kind=kind, variant=variant, mode=spec.get("label_mode")):
+                details = schema[kind][variant] if variant else schema[kind]
+                default = details["default_item_style"]
+                self.assertNotIn("item_style", details["required"])
+                spec.pop("item_style")
+                code, svg, err = _invoke("render", "--input", "-", stdin=json.dumps(spec))
+                self.assertEqual((code, err), (0, ""))
+                explicit = dict(spec, item_style=default)
+                self.assertEqual(_invoke("render", "--input", "-", stdin=json.dumps(explicit)), (0, svg, ""))
+        self.assertEqual(schema["cycle"]["segmented-ring"]["default_item_style"], "minimal-line")
+        self.assertEqual(schema["hierarchy"]["architecture"]["default_item_style"], "card")
+        stack = _wave_three()["architecture"]
+        stack["layers"][0]["children"][0]["item_style"] = "pill"
+        stack.pop("item_style")
+        styles = {n.id: n.item_style for n in diagram_fragment_svg.parse_spec(stack).nodes}
+        self.assertEqual((styles["web"], styles["app"]), ("pill", "card"))
+
+    def test_describe_and_missing_style_errors_agree_for_every_variant(self) -> None:
+        schema = json.loads(_invoke("describe")[1])
+        for kind in diagram_fragment_svg.INPUTS:
+            section = schema[kind]
+            for variant in section.get("variant", [None]):
+                with self.subTest(kind=kind, variant=variant):
+                    details = section[variant] if variant else section
+                    required = "item_style" in details["required"]
+                    self.assertEqual(required, "default_item_style" not in details)
+                    if required:
+                        spec = _spec(kind=kind)
+                        del spec["nodes"], spec["item_style"]
+                        if variant:
+                            spec["variant"] = variant
+                        message = self._error(spec)["issues"][0]["message"]
+                        style = details.get("item_style", schema["item_style"])[0]
+                        self.assertIn(f'Try "item_style": "{style}"', message)
+        interlock = _spec(connector="interlock")
+        del interlock["item_style"]
+        self.assertIn('"chevron"', self._error(interlock)["issues"][0]["message"])
+        self._render(dict(interlock, item_style="chevron"))
+        self._error(_pyramid(item_style=None))
+
     def test_describe_exposes_variant_specific_options_and_defaults(self) -> None:
         schema = json.loads(_invoke("describe")[1])
         standard = schema["sequence"]["standard"]
@@ -2787,6 +2960,24 @@ class DiagramFragmentTests(unittest.TestCase):
                     code, out, err = _invoke("recall", "--tag", tag)
                     self.assertEqual((code, err), (0, ""))
                     self.assertEqual(json.loads(out)["matches"][0]["recommended_item_styles"][0], style)
+
+    def test_recall_accepts_positional_phrases_and_mixed_tags(self) -> None:
+        phrase = "flywheel 飞轮 循环"
+        self.assertEqual(_invoke("recall", phrase), _invoke("recall", "--tag", phrase))
+        expected = _invoke("recall", "--tag", "cycle", "--tag", "辐射", "--tag", "hub", "--limit", "1")
+        self.assertEqual(json.loads(expected[1])["matches"][0]["variant"], "radial")
+        for tags in (("cycle", "辐射", "hub"), ("cycle", "--tag", "辐射", "hub"),
+                     ("--tag", "cycle", "辐射", "--tag", "hub")):
+            self.assertEqual(_invoke("recall", *tags, "--limit", "1"), expected)
+
+    def test_recall_requires_tags_and_rejects_unknown_options(self) -> None:
+        for args, message in ((["recall"], "--tag"), (["recall", "cycle", "--typo"], "--typo"),
+                              (["render", "--input", "-", "extra"], "extra")):
+            err = io.StringIO()
+            with redirect_stderr(err), self.assertRaises(SystemExit) as caught:
+                diagram_fragment_svg.main(args)
+            self.assertEqual(caught.exception.code, 2)
+            self.assertIn(message, err.getvalue())
 
     def test_recall_combines_distinct_tags_and_handles_empty_results(self) -> None:
         args = ("recall", "--tag", "cycle", "--tag", "辐射", "--limit", "2")

@@ -141,6 +141,17 @@ class DraftTests(unittest.TestCase):
             self.d.boolean("fragment", operands, piece_fills=["#123456", "invalid"], elem_id="invalid")
         self.assertEqual(self.d.to_xml(), before)
 
+    def test_boolean_partition_can_exclude_cutters(self) -> None:
+        operands = [{"type": "rect", "frame": [0, 0, 100, 70]},
+                    {"type": "rect", "frame": [40, 0, 20, 70]}]
+        paints = ["#123456", "#ABCDEF"]
+        self.d.boolean("partition", operands, piece_fills=paints, exclude_cutters=True)
+        self.assertEqual([path.get("fill") for path in ET.fromstring(self.d.to_xml())[0]], paints)
+        with self.assertRaisesRegex(ValueError, "exclude_cutters"):
+            self.d.boolean("fragment", operands, exclude_cutters=True)
+        with self.assertRaisesRegex(ValueError, "boolean"):
+            self.d.boolean("partition", operands, exclude_cutters=1)
+
     def test_boolean_alias_and_closed_operand_forms(self) -> None:
         operands = [{"type": "path", "d": "M0 0H100V80H0Z"},
                     {"type": "polygon", "points": self.d.cut_rect_pts(60, 20, 60, 40, 5)},
@@ -276,8 +287,10 @@ class DraftTests(unittest.TestCase):
         self.assertEqual(len(ET.fromstring(self.d.to_xml())[0]), 0)
 
     def test_describe_cli(self) -> None:
-        result = subprocess.run([sys.executable, "-S", str(SCRIPTS_DIR / "svg_draft.py"), "describe"],
-                                check=True, capture_output=True, encoding="utf-8")
+        command = [sys.executable, "-S", str(SCRIPTS_DIR / "svg_draft.py"), "describe"]
+        result = subprocess.run(command, check=True, capture_output=True, encoding="utf-8")
+        compact = subprocess.run([*command, "--compact"], check=True, capture_output=True, encoding="utf-8")
+        self.assertEqual(compact.stdout, result.stdout)
         description = json.loads(result.stdout)
         self.assertIn("root_id", description["Draft"])
         self.assertIn("top_fill", description["primitives"]["iso_slab"])

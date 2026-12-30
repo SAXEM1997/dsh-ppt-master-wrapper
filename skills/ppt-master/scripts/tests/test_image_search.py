@@ -125,6 +125,64 @@ class DirectUrlTests(unittest.TestCase):
         with redirect_stdout(io.StringIO()), redirect_stderr(self.errors):
             return image_search.main(["--batch", str(self.queries), "--provider", "wikimedia", *flags])
 
+    def test_batch_rejects_single_query_options_before_provider_search(self) -> None:
+        row = {"filename": self.output.name, "query": "Mural", "status": "Pending"}
+        self._write_queries(row)
+        with patch.object(image_search, "run_search_manifest") as run, self.assertRaises(SystemExit) as exc:
+            self._batch(
+                "--require-terms", "Mogao", "--query-variant", "Dunhuang", "--orientation", "any",
+                "--filename", "lake.jpg", "--purpose", "hero", "--slide", "02",
+            )
+        self.assertEqual(exc.exception.code, 2)
+        message = self.errors.getvalue().splitlines()[-1]
+        for field in ("required_terms", "query_variants", "orientation", "filename", "purpose", "slide"):
+            self.assertIn(f"'{field}'", message)
+        self.assertIn("--require-terms", message)
+        self.assertIn("--query-variant", message)
+        run.assert_not_called()
+        self.assertEqual(self._rows(), [row])
+        self.send.assert_not_called()
+
+    def test_batch_dimensions_are_defaults_and_rows_can_override_them(self) -> None:
+        self._write_queries({"filename": self.output.name, "query": "Mural", "status": "Pending", "min_height": 500})
+        with patch.object(image_search, "_try_provider", return_value=([], None)) as provider:
+            self._batch("--min-width", "850", "--min-height", "650")
+        request = provider.call_args.args[1]
+        self.assertEqual((request.min_width, request.min_height), (850, 500))
+        self.send.assert_not_called()
+
+    def test_direct_batch_rejects_search_only_options_before_download(self) -> None:
+        row = {"filename": self.output.name, "query": "Mural", "status": "Pending"}
+        self._write_queries(row)
+        for options, hint in (
+            (("--query-variant", "Dunhuang"), "query_variants"),
+            (("--provider", "wikimedia"), "provider"),
+            (("--candidate-page", "1"), "candidate_page"),
+            (("--max-candidates", "8"), "provider searches"),
+            (("--save-candidates",), "provider searches"),
+            (("--concurrency", "1"), "provider searches"),
+        ):
+            with self.subTest(options=options), self.assertRaises(SystemExit) as exc:
+                self._fetch("--batch", str(self.queries), *options)
+            self.assertEqual(exc.exception.code, 2)
+            message = self.errors.getvalue().splitlines()[-1]
+            self.assertIn(options[0], message)
+            self.assertIn(hint, message)
+        self.assertEqual(self._rows(), [row])
+        self.send.assert_not_called()
+
+    def test_missing_status_suggests_pending_without_resetting_existing_rows(self) -> None:
+        self._write_queries(
+            {"filename": "lake.jpg", "query": "lake", "status": "Sourced"},
+            {"filename": self.output.name, "query": "Mural"},
+        )
+        before = self.queries.read_bytes()
+        self.assertEqual(self._batch(), 1)
+        self.assertIn("items[1] missing required field 'status'", self.errors.getvalue())
+        self.assertIn('Start new items with "status": "Pending"', self.errors.getvalue())
+        self.assertEqual(self.queries.read_bytes(), before)
+        self.send.assert_not_called()
+
     def test_explicit_referer_is_separate_from_manual_provenance_and_preserves_slide(self) -> None:
         prior = {"filename": self.output.name, "slide": "05", "required_terms": ["Mogao"]}
         self.sources.write_text(json.dumps({"items": [prior]}), encoding="utf-8")
@@ -599,6 +657,36 @@ class BatchPromotionTests(unittest.TestCase):
             code = image_search.main(["--promote-batch", source, "-o", str(self.output), *extra])
         return code, json.loads(stdout.getvalue())["items"]
 
+    def test_promotions_default_to_the_search_manifest_directory(self) -> None:
+        first, second = self._selection("lake"), self._selection("river")
+        queries = self.output / "image_queries.json"
+        queries.write_text(json.dumps({"items": [
+            {"filename": row["filename"], "status": "Needs-Selection", "query": "water"}
+            for row in (first, second)
+        ]}), encoding="utf-8")
+        with (
+            redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()),
+            patch.object(sys, "stdin", io.StringIO(json.dumps([second]))),
+        ):
+            self.assertEqual(image_search.main([
+                "--batch", str(queries), "--promote", first["candidate"], "--filename", first["filename"],
+            ]), 0)
+            self.assertEqual(image_search.main(["--batch", str(queries), "--promote-batch", "-"]), 0)
+        self.assertTrue((self.output / first["filename"]).is_file())
+        self.assertTrue((self.output / second["filename"]).is_file())
+        self.assertEqual(self.download.call_count, 2)
+
+    def test_promote_rejects_search_overrides_but_honors_explicit_output(self) -> None:
+        args = ["--batch", "images/queries.json", "--promote", "a.jpg", "--filename", "hero.jpg"]
+        with patch.object(image_search, "promote_candidate", return_value=0) as promote:
+            for flag, field in (("--min-width", "min_width"), ("--min-height", "min_height")):
+                with redirect_stderr(io.StringIO()) as stderr, self.assertRaises(SystemExit):
+                    image_search.main([*args, flag, "600"])
+                self.assertIn(field, stderr.getvalue().splitlines()[-1])
+            promote.assert_not_called()
+            self.assertEqual(image_search.main([*args, "-o", str(self.output)]), 0)
+            self.assertEqual(promote.call_args.args[0], self.output)
+
     def test_promote_file_downloads_only_selected_original_and_reconciles_queries(self) -> None:
         river = self._selection("river", credit=True)
         lake = self._selection("lake", legacy=True)
@@ -1003,3 +1091,80 @@ class RequiredTermsGateTests(unittest.TestCase):
             discovery_query="解放碑 夜景",
         )
         self.assertEqual(score_review_candidate(cjk_no_chunk, cjk_req), float("-inf"))
+
+
+class SearchPublicOnlyTests(unittest.TestCase):
+    def test_search_preview_autodownload_and_promotion_block_private_urls(self) -> None:
+        from image_sources.provider_common import (
+            AssetCandidate,
+            ImageSearchRequest,
+            LICENSE_TIER_NO_ATTRIBUTION,
+        )
+
+        private_candidate = AssetCandidate(
+            provider="openverse",
+            title="Private skyline test",
+            license_tier=LICENSE_TIER_NO_ATTRIBUTION,
+            width=1920,
+            height=1280,
+            preview_url="http://127.0.0.1/thumb.jpg",
+            download_url="http://127.0.0.1/full.jpg",
+            source_page_url="https://openverse.org/image/1",
+        )
+        with (
+            tempfile.TemporaryDirectory() as tmp,
+            patch.object(requests.adapters.HTTPAdapter, "send") as send,
+            patch.object(image_search, "_try_provider", return_value=([private_candidate], None)),
+            redirect_stderr(io.StringIO()) as err,
+        ):
+            output_dir = Path(tmp) / "images"
+            output_dir.mkdir()
+            target = output_dir / "skyline.jpg"
+            req = ImageSearchRequest(query="Private skyline test", filename="skyline.jpg")
+
+            # 1. Thumbnail preview download rejects private preview_url before transport.
+            preview_res = image_search.search_and_download(
+                ["openverse"],
+                req,
+                output_path=target,
+                strict_no_attribution=False,
+                save_candidates=True,
+            )
+            self.assertIsNone(preview_res.staged_path)
+            self.assertFalse((output_dir / "candidates" / "skyline" / "review" / "candidate_01.jpg").exists())
+
+            # 2. Auto-selected full download rejects private download_url before transport.
+            auto_res = image_search.search_and_download(
+                ["openverse"],
+                req,
+                output_path=target,
+                strict_no_attribution=False,
+                save_candidates=False,
+            )
+            self.assertIsNone(auto_res.staged_path)
+            self.assertFalse(target.exists())
+
+            # 3. Candidate promotion rejects private download_url before transport.
+            cand_dir = output_dir / "candidates" / "skyline"
+            cand_dir.mkdir(parents=True, exist_ok=True)
+            (cand_dir / "candidates.json").write_text(
+                json.dumps({
+                    "candidate_storage": "thumbnail-only",
+                    "target_filename": "skyline.jpg",
+                    "request": {"min_width": 800, "min_height": 600},
+                    "candidates": [{
+                        "filename": "candidate_01.jpg",
+                        "provider": "openverse",
+                        "width": 1920,
+                        "height": 1280,
+                        "download_url": "http://127.0.0.1/full.jpg",
+                        "license_tier": LICENSE_TIER_NO_ATTRIBUTION,
+                    }],
+                }),
+                encoding="utf-8",
+            )
+            code = image_search.promote_candidate(output_dir, "skyline.jpg", "candidate_01.jpg")
+            self.assertEqual(code, 1)
+            self.assertFalse(target.exists())
+            send.assert_not_called()
+            self.assertIn("non-public", err.getvalue())

@@ -69,6 +69,7 @@ class BooleanExpansionTests(unittest.TestCase):
 
     def test_describe_example_is_executable_and_idempotent(self) -> None:
         contract = self._cli("describe")
+        self.assertEqual(self._cli("describe", "--compact"), contract)
         self.assertEqual(set(contract["operations"]),
                          {"union", "intersect", "subtract", "combine", "xor", "fragment", "partition"})
         self.assertEqual(set(contract["operands"]), {"rect", "ellipse", "circle", "polygon", "path", "preset", "text"})
@@ -143,6 +144,19 @@ class BooleanExpansionTests(unittest.TestCase):
         self.assertEqual([part.get("fill") for part in group], colors + colors[:1])
         self.assertEqual([part.get("id") for part in ET.parse(second).getroot()[0]], ["band-1", "band-2"])
         self.assertEqual(self._cli("expand", self.project), {"expanded": 1, "changed": 1, "checked": 3})
+
+    def test_piece_fills_alias_shares_validation_and_rejects_ambiguity(self) -> None:
+        colors = ["#334455", "#CCDDEE"]
+        for operation in ("fragment", "partition"):
+            with self.subTest(operation=operation):
+                spec = {"id": "pieces", "operation": operation, "operands": [BOX, OVERLAP]}
+                alias = {**spec, "piece_fills": colors}
+                self.assertEqual(render_boolean_spec_fragments(alias),
+                                 render_boolean_spec_fragments({**spec, "fills": colors}))
+                with self.assertRaisesRegex(ValueError, "both fills and piece_fills"):
+                    render_boolean_spec_fragments({**alias, "fills": colors})
+                with self.assertRaisesRegex(ValueError, "paint/style"):
+                    render_boolean_spec_fragments(alias, as_clip_path=True)
 
     def test_invalid_last_page_never_publishes_first(self) -> None:
         original = _page(_stub())

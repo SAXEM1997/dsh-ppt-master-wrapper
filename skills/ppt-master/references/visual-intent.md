@@ -4,34 +4,32 @@
 
 Apply user constraints before outlining, styling or sourcing. For open choices infer from the request first, then the material. Identify who will actually watch. Keep guesses revisable. Never promote them to facts, permissions, confirmed fields or extra coverage. Preserve fixed wording, order, identity and image restrictions.
 
-What should the audience remember, feel, decide or do? What will convince them? Let occasion and later use decide what must stand alone. Apply production directions silently unless requested. Put presenter cues in notes. For weak signals, explain the strongest supported point without inventing stakeholders or decisions.
+What should the audience remember, feel, decide or do? What will convince them? Let occasion and later use decide what must stand alone. Apply production directions silently unless asked; put presenter cues in notes. For weak signals, explain the strongest supported point without inventing stakeholders or decisions.
 
 ## 2. Design the moments
 
 Even with text alone, imagine the opening, the hardest idea to see and the resolution. What could viewers **notice for themselves**? When they must find, trace, compare or choose, keep the evidence visible. One scene can unfold across pages.
 
-For related cases, pick a question they answer differently. Bring the relevant details together so viewers can compare the evidence directly. If the deck doubles as a reference, decide how readers will find a specific case and check its key facts without the speaker.
+For related cases, pick a question they answer differently and bring the evidence together for direct comparison. If the deck doubles as a reference, make every case easy to locate and verify without the speaker.
 
-**Composition recall** — Before sourcing or drawing an open relationship page (including vector illustrations),
-run `python3 "${SKILL_DIR}/scripts/composition_recall.py" --job JOB --items N`. Repeat `--job` for alternatives.
-Separate items from `--images` (two channels, six photos). Match known width/height ratios via `--aspects`.
-Reserve copy space in fractions via `--reserve X Y W H`. Use the returned guidance directly.
-Built-in and optional local studies load automatically.
+**Choose by use.** Decide what a cut, overlap or reorder would hide. The same workshop photos can trace a single sweep for an anniversary. For a sign inspection, keep relevant edges intact and place each identifier beside its evidence.
+
+**Composition recall** — Before sourcing or drawing covers, TOCs, dividers, pauses, endings or open spreads, run `python3 "${SKILL_DIR}/scripts/composition_recall.py"` via `--role ROLE --sample N [--images N] [--tone restrained|expressive]` (repeat `--role` to share draws) or `--job JOB --items N [--tone ...] [--sample N]`, with `--preview <new.png>` on vision hosts (`ROLE`: `cover|toc|section|content|ending`; add `--exclude`, `--aspects`, `--reserve`, or `--page HANDLE --frame` as needed). Reuse across matching pages; skip ordinary data/whiteboard slides.
 
 | What has to become visible? | Jobs |
 |---|---|
-| A subject, its detail or uses | `overview`, `inspect`, `features`, `product`, `device` |
-| Peer views, grouped evidence or relative importance | `collection`, `channels`, `compare`, `team`, `lead`, `partners`, `proof` |
-| A progression, location or decision | `sequence`, `timeline`, `process`, `schedule`, `geography`, `metrics`, `review` |
+| Subject, detail or uses | `overview`, `inspect`, `features`, `product`, `device` |
+| Peers, grouped evidence or lead | `collection`, `channels`, `compare`, `team`, `lead`, `partners`, `proof` |
+| Progression, place or decision | `sequence`, `timeline`, `process`, `schedule`, `geography`, `metrics`, `review` |
 
-**Composition studies** — Compare `references[].layout` for subject fit and copy space. Adapt the reading path and picture frames per [`image-layout-patterns.md`](./image-layout-patterns.md) §7.1. Choose effects from `picture_treatments`.
+**Composition studies** — Inspect `--preview <new.png>` (fresh path) on vision hosts; else read `contour`, `tone`, `roles`, `framing`, `cue`. Check `photo_inputs`, `flexible`, `asset_needs`, `caution`.
+Adopt only when it beats a subject-led layout on focus, reading order or identity. Match boldness to **register × role**: for **formal/executive topics** (finance, policy, medical, engineering, legal, academic), favor full-bleed photography, clean whitespace or `restrained` contours over ornate apertures; for **cultural/brand/creative topics**, let **covers, dividers, pauses, endings** (`cover|section|ending`) use sculpted silhouettes over flat boxes. Use index contours for **TOCs** (`toc`); keep standalone buildings, products, tools or portraits intact on **case/detail slides** (`content`).
+Align horizons, peer scale/light and edge contrast; reuse for continuity or vary via `--exclude`. On `flexible` (`1..W`) studies, use `panorama=True/False`, `slot_groups`, varied crops or `study.clip()`, never identical repeats. Adapt per [`image-layout-patterns.md`](./image-layout-patterns.md) §7.1; pick `picture_treatments`.
 
-**Visual hierarchy** — Check first fixation and reading order with `design_test`. Compare contrast, repetition, negative space and depth. Ask which relationships genuinely need a visible container and which read more clearly through alignment, proximity, shared rules, or placement directly on the subject. Give equal peers equal weight. For live talks, let the visual carry the claim. Move spoken context to notes, retaining essential caveats. Recompute rates from counts using the specified denominator.
+**Visual hierarchy** — Check fixation and reading order with `design_test`. Use alignment, proximity, rules or placement on the subject instead of boxes. Give peers equal weight. For live talks, let visuals carry the claim and move spoken context/caveats to notes. Recompute rates from source counts.
 
-Keep effects that clarify subject, grouping, order or mood at projection size. Check fades against actual lettering and subjects. Use studies as references only. Never activate templates, read private decks or reuse source content through recall.
+Keep effects that clarify at projection size and check fades against lettering/subjects. Studies are references only — never activate templates, read private decks or reuse source content.
 
-**Reference — choose by job.** Can a real detail establish identity, an illustration reveal a hidden process, a map locate actors, a chart expose a difference, or a typographic pause make the point land? Combine media with distinct jobs. Keep exact labels and comparisons editable. Use motion to reveal change that still reads when static.
+**Reference — choose by job.** Combine distinct media (detail photo, illustration, map, chart, typographic pause); keep labels editable and motion readable when static. Plan viewpoint, landmarks and copy space before sourcing; derive close-ups from one source, change only the proposed feature in variants, label illustrative proposals, and never invent evidence.
 
-Plan viewpoint, landmarks and copy space before sourcing. Define exact counts or positions once with editable marks. Derive close-ups from the same source. In a proposed variant, change only the intended feature. Verify landmarks across views. Label illustrative proposals. Never invent evidence.
-
-If an image adds neither meaning nor atmosphere, reconsider framing, medium or open page order. Apply these choices directly without a new form, quota or approval step.
+If an image adds neither meaning nor atmosphere, reconsider framing, medium or open order. Apply directly without forms, quotas or approvals.
