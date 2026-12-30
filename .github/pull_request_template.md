@@ -10,7 +10,7 @@ Closes #
 
 ## 验证 / Verification
 
-- [ ] `node --test tests/*.test.mjs` → **811/809**（贴实际输出；CI 等价环境为 811/809/0/2，2 条 skip 是显式声明）
+- [ ] `node --test tests/*.test.mjs` → **815/813**（贴实际输出；CI 等价环境为 815/813/0/2，2 条 skip 是显式声明）
 - [ ] `node scripts/check-dsh-compat.mjs` → **OK**（spec §7.7 六项 + ⑦齐，warnings 0）
 - [ ] `node scripts/verify-plugin.mjs --upstream <缓存目录>` → **problems 0**
 - [ ] 未触碰 `skills/ppt-master/**`（上游 vendor 树逐字节）
