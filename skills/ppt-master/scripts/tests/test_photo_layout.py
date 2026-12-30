@@ -1055,10 +1055,42 @@ class PhotoLayoutTests(unittest.TestCase):
         g.photos(10, 80, 840, 510, ["wide.png", "tall.png"], layout="album")
         self.assertEqual(len(self._export(s, "album_retry")), 2)
 
+    def test_photo_wall_shares_arcs_across_rows_and_keeps_remainders(self) -> None:
+        from svg_to_pptx.drawingml.paths import parse_svg_path
+
+        frame = (0, 45, 1280, 630)
+        for n, rows in ((10, 2), (11, 2), (21, 3), (60, 5)):
+            with self.subTest(count=n):
+                cells = photo_windows(frame, n, layout="wall", gap=6, bend=.48)
+                self.assertEqual(len(cells), n)
+                self.assertEqual(sum(c.x == 0 for c in cells), rows)
+                self.assertTrue(all(c.w > 0 and c.h > 0 for c in cells))
+                self.assertAlmostEqual(cells[0].y, frame[1])
+                self.assertAlmostEqual(cells[-1].y + cells[-1].h, frame[1] + frame[3], places=4)
+        # With zero gap, all three control points of a row boundary must
+        # coincide with the reverse side of the neighboring picture.
+        cells = photo_windows(frame, 21, layout="wall", gap=0, bend=.48)
+        for upper, lower in zip(cells, cells[7:]):
+            a, b = parse_svg_path(upper.clip), parse_svg_path(lower.clip)
+            self.assertEqual((a[3].cmd, b[1].cmd), ("Q", "Q"))
+            self.assertEqual(a[2].args, b[1].args[2:])
+            self.assertEqual(a[3].args[:2], b[1].args[:2])
+            self.assertEqual(a[3].args[2:], b[0].args)
+        self.assertLess(cells[3].h, cells[0].h)
+        self.assertGreater(cells[3].y, cells[0].y)
+        for gap, bend in ((130, .75), (220, .1)):
+            with self.assertRaisesRegex(ValueError, "gap"):
+                photo_windows(frame, 21, layout="wall", gap=gap, bend=bend)
+        slide = Slide(project_path=self.project)
+        slide.group("wall").photos(*frame, ["wide.png", "tall.png"] * 5, layout="wall", gap=6, bend=.48)
+        pictures = self._export(slide, "wall")
+        self.assertEqual(len(pictures), 10)
+        self.assertTrue(all(p.find(".//{*}custGeom") is not None for p in pictures))
+
     def test_registration_survives_aspect_and_count_changes(self) -> None:
         for frame in ((52, 80, 1150, 208), (72, 50, 380, 610), (0, 0, 1280, 720)):
             for n in (2, 3, 5, 8):
-                for layout in ("wave", "focus", "fan", "slant"):
+                for layout in ("wave", "focus", "fan", "slant", "wall"):
                     cells = photo_windows(frame, n, layout=layout)
                     self.assertEqual(len(cells), n)
                     for size in ((4800, 880), (850, 4000)):
@@ -1083,3 +1115,39 @@ class PhotoLayoutTests(unittest.TestCase):
         meta = [pic.find(".//{*}cNvPr") for pic in pics]
         self.assertEqual([node.get("name") for node in meta], [f"set-photo-{i}" for i in range(1, 7)])
         self.assertEqual([node.get("descr") for node in meta], ["A", "B", "C"] * 2)
+
+    def test_device_frame_registers_screen_cleanly_and_supports_detail_and_upscale_guard(self) -> None:
+        Image.new("RGB", (1920, 1080), "#2563EB").save(self.project / "images" / "ui_hd.png")
+        Image.new("RGB", (900, 1950), "#2563EB").save(self.project / "images" / "ui_mobile.png")
+        Image.new("RGB", (400, 240), "#0F766E").save(self.project / "images" / "ui_low.png")
+        for kind, box, src in (
+            ("laptop", (60, 80, 620, 400), "ui_hd.png"),
+            ("browser", (60, 80, 620, 400), "ui_hd.png"),
+            ("phone", (100, 60, 240, 480), "ui_mobile.png"),
+            ("tablet", (80, 80, 520, 380), "ui_hd.png"),
+        ):
+            with self.subTest(kind=kind):
+                s = Slide(project_path=self.project)
+                view = s.group("dev").device_frame(
+                    *box, src, kind=kind, title="https://app.example.com/overview", alt=f"{kind} preview",
+                )
+                # Screen must stay strictly inside outer device bounds.
+                self.assertGreater(view.frame.x, box[0])
+                self.assertGreater(view.frame.y, box[1])
+                self.assertLess(view.frame.right, box[0] + box[2])
+                self.assertLess(view.frame.bottom, box[1] + box[3])
+                # Housing subgroup is editable independently of the screen picture.
+                root = ET.fromstring(s.render())
+                housing = root.find(".//{*}g[@id='dev-housing-1']")
+                self.assertIsNotNone(housing)
+                # Chaining detail() directly off a cover-fitted device_frame PhotoView works cleanly.
+                detail = view.detail(s.group("zoom"), (760, 120, 360, 240), (0.35, 0.35, 0.25, 0.25), max_upscale=2.5)
+                self.assertLessEqual(detail.upscale_ratio, 2.5)
+                pics = self._export(s, f"dev_{kind}")
+                self.assertEqual(len(pics), 2)
+
+        # Low-resolution micro-crop exceeds max_upscale and fails closed.
+        s2 = Slide(project_path=self.project)
+        low = s2.group("low").photo_view((60, 80, 400, 240), "ui_low.png")
+        with self.assertRaisesRegex(ValueError, "upscales source"):
+            low.detail(s2.group("blur"), (520, 80, 420, 260), (0.3, 0.3, 0.12, 0.12), max_upscale=2.5)

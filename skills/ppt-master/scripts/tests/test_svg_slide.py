@@ -361,9 +361,9 @@ class PageTests(unittest.TestCase):
                                       "font-family": "Arial, Microsoft YaHei",
                                       "data-pptx-page-role": "content"})
         self.assertEqual(root[0].attrib, {"width": "1280", "height": "720", "fill": "#FFFFFF"})
-        for role in ("cover", "section", "toc", "closing"):
+        for role in ("cover", "section", "toc", "closing", "ending"):
             root = ET.fromstring(Slide(role=role, bg="#ddeeff").render())
-            self.assertEqual(root.get("data-pptx-page-role"), "ending" if role == "closing" else role)
+            self.assertEqual(root.get("data-pptx-page-role"), "ending" if role in ("closing", "ending") else role)
             self.assertEqual(root[0].get("fill"), "#DDEEFF")
         for kwargs in (dict(role="slide"), dict(width=-1), dict(height=math.nan), dict(font=" "),
                        dict(lang=""), dict(bg="#FFF"), dict(bg="red"), dict(bg="#11XXFF")):
@@ -1468,6 +1468,19 @@ class PageTests(unittest.TestCase):
         errors = SVGQualityChecker(canonical_authoring=True).check_file(str(self.page))["errors"]
         self.assertTrue(any("linked" in e and "data-pptx-bounds" in e for e in errors), errors)
 
+    def test_photo_groups_morph_staging_marks_only_off_canvas_windows(self) -> None:
+        Image.new("RGB", (800, 600)).save(self.images / "a.png")
+        Image.new("RGB", (800, 600)).save(self.images / "b.png")
+        self.slide.photo_groups(900, 120, 900, 400, ["a.png", "b.png"],
+                                ids=["visible-win", "staged-win"], layout="strip", gap=40, morph_staging=True)
+        self.slide.save(self.page)
+        root = ET.fromstring(self.page.read_text(encoding="utf-8"))
+        groups = {g.get("id"): g for g in root.findall("./{*}g")}
+        self.assertIsNone(groups["visible-win"].get("data-pptx-morph-staging"))
+        self.assertEqual(groups["staged-win"].get("data-pptx-morph-staging"), "true")
+        checker = SVGQualityChecker(quick_generate=True, canonical_authoring=True)
+        self.assertEqual(checker.check_file(str(self.page))["errors"], [])
+
     def test_focal_crop_and_centered_fit_modes(self) -> None:
         Image.new("RGB", (800, 400)).save(self.images / "source.png")
         g = self.slide.group("windows")
@@ -1798,6 +1811,7 @@ class PageTests(unittest.TestCase):
 
     def test_describe_text_lists_live_placement_api(self) -> None:
         text = _run_cli("svg_slide.py", "describe", "text")
+        self.assertEqual(_run_cli("svg_slide.py", "describe", "text", "--compact"), text)
         for term in ("Slide.measure_text(", "Group.text(", "Group.text_stack(", "Group.accent_bar(", "Group.text_box(", "box_h"):
             self.assertIn(term, text)
         with self.assertRaisesRegex(AssertionError, "data_visual_svg.py describe TYPE"):
@@ -1805,6 +1819,7 @@ class PageTests(unittest.TestCase):
 
     def test_describe_cli(self) -> None:
         card = _run_cli("svg_slide.py", "describe")
+        self.assertEqual(_run_cli("svg_slide.py", "describe", "--compact"), card)
         self.assertLess(len(card), 5000)
         self.assertLessEqual(len(card.splitlines()), 60)
         self.assertIn(f'FONT = "{self.slide.font}"', card)

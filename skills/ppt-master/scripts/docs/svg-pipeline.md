@@ -196,7 +196,10 @@ python3 skills/ppt-master/scripts/composition_recall.py --job compare --items 2 
   accents. This breaks ties between unlabelled studies only. Authored `items` remains a separate semantic count.
 - The study reads slide-local declarations. Theme references, hidden objects, baked pixels and alternate branches can differ from the visible result. Gradient stops and opacity use fractions, angles use degrees, and distances use points. Palette slots are relative to the original theme. Inspect the visual role before mapping an effect onto a new layer. Native blur radius and SVG standard deviation differ. See [the effect reference](../../references/svg-effects.md) for supported exports.
 - Regions approximate visible content bounds in thousandths of the canvas (role, left, top, width, height).
-  They can overlap and include background pictures. Placeholders inherit available layout and master geometry.
+  Extraction clips bounds to the canvas and omits wholly off-slide pictures. A missing frame alone cannot
+  identify a staged object. Studies do not capture entrance directions or Morph pairs. For new motion,
+  use the visible layout as the landing state and [plan the other endpoint](../../references/animations.md#31-morph--author-an-action-as-the-difference-between-two-pages).
+  Regions can overlap and include background pictures. Placeholders inherit available layout and master geometry.
   Picture contours use normalized coordinates or preset names. Complex outlines may be absent.
   Check proportions before reuse and review studies before sharing.
 - Recall reads only JSON studies and never opens presentations. Valid local `*.regions.json` files override
@@ -204,10 +207,98 @@ python3 skills/ppt-master/scripts/composition_recall.py --job compare --items 2 
   `--no-local` bypasses both libraries. `--catalog` selects one catalog, preferring explicit paths and existing
   working-directory files over library names. Pass the returned `catalog` unchanged to `s.study`.
 - Reserve copy space with `--reserve X Y W H` in frame fractions, e.g. `--reserve .34 .70 .32 .22`.
-  Matching item counts come first. Overlapping media lower the rank. Check backgrounds, masks and contrast.
-- Pass positive width/height ratios in reading order, e.g. `--aspects 16:9,.75 4/3 --aspects .8`. Spaces, commas and repeated flags can be mixed. The query keeps studies whose estimated main picture count matches, ignoring full backgrounds and small ornaments. Within comparable matches it prefers the highest minimum `box_retained`. Each value is the fraction of an original that would fit its rectangle before silhouette clipping. A fractional `--frame` scales the study canvas. Check subjects and reading order visually. `binding.slots` lists picture numbers in input order. For interchangeable peers only, `--reorder` may swap slots to improve the worst crop.
+  Matching item counts and photo counts come first. Overlapping media or data regions lower the rank (testing actual clip contours when a clipped picture's box overlaps `--reserve`); on pure-text studies with no media/data regions, overlapping text grids incur a softer penalty so open copy zones win. Check backgrounds, masks and contrast.
+- Pass positive width/height ratios in input order, e.g. `--aspects 16:9,.75 4/3 --aspects .8`. Spaces, commas and repeated flags can be mixed. The query matches the input count. Within comparable matches it prefers the highest minimum `box_retained`. Each value is the fraction of an original that would fit its rectangle before silhouette clipping. A fractional `--frame` scales the study canvas. Check subjects and reading order visually. For interchangeable peers only, `--reorder` may swap slots to improve the worst crop.
 - Each `references[].layout` summarizes principal picture count, proportions, arrangement and the busiest text zones. Use a match directly below. For object-order diagnostics, `composition_recall.py --catalog "catalog.json" --page 4 --frame 0 0 1280 720` returns boxes, projected clips and picture options. New catalogs store a rounded custom contour as `roundRectAxes` only when expanding its coordinates reproduces every original command. `catalog_clips` also reads the original command lists and presets.
 - `--frame` sets the coordinate system for the result. For job suggestions the default `--gap` is 16 in slide units and zero for a frame within the unit square (`--frame 0 0 1 1`). Explicit gaps use the frame units. `--reserve` always uses fractions.
+
+### Composition study lookup
+
+Use `--job` for a ranked shortlist of up to 3 studies. Within each `(photo-availability, reserve-clearance)` tier,
+each `study_group` submits its single best-fitting variant so distinct groups compete for the top 3 (breaking exact
+ties in favor of built-in `studio` studies and preserving distinct studio families); same-group or severely cropped
+variants backfill only when fewer than 3 distinct groups qualify in that tier. Positive `--images` ranks by actual
+bindable `photo_inputs` (never letting 0-photo text slides outrank photo studies), and picture-style `--technique`
+filters prefer studies whose `picture_treatments` actually bind to pictures even when `--images` is omitted.
+
+The [method index](../../templates/compositions/methods.json) applies to the bundled business and creative
+catalogs. A method describes what readers should see, a group describes one arrangement, and a variant
+preserves a specific set of regions. Groups marked `"featured": true` (125 curated visual, chart, and table
+groups alongside all 58 `studio` studies) form the default `--job` recall pool so pure-text box grids stay out
+of default recommendations. Pass `--all` with `--job` to include non-featured long-tail text/grid studies;
+`--methods`, `--list`, `--method`, `--group`, `--page`, local/custom `--catalog` files, and direct `s.study()`
+handles always retain full access to all 753 indexed studies. Browse one example per method, then one per group,
+then every member.
+
+```bash
+python3 skills/ppt-master/scripts/composition_recall.py --methods
+python3 skills/ppt-master/scripts/composition_recall.py --list --method grouped-evidence
+python3 skills/ppt-master/scripts/composition_recall.py --list --family panorama --preview panorama_options.png
+python3 skills/ppt-master/scripts/composition_recall.py --list --group C034
+python3 skills/ppt-master/scripts/composition_recall.py --job channels --method grouped-evidence --items 4 --images 5
+python3 skills/ppt-master/scripts/composition_recall.py --catalog creative.regions.json --page 35 --frame 0 0 1280 720
+```
+
+- `--list` alone retains every page. `study_id` uses B for business and C for creative, followed by the original
+  page number. Use the returned `catalog` and `page` together. A same-named personal catalog keeps its own content.
+- `study_group` names the representative. `boundary_case` identifies an alternative worth inspecting when
+  density or grouping changes. In C034–C036 two charts stay above a strip of four, five or six pictures.
+  In B362 one stage spans two pictures. Keep the stage count stable when changing its evidence.
+- `picture_regions` counts addressable frames. `overlapping_pairs` counts pairs whose bounding rectangles
+  have intersection over union of at least 90%. Inspect the layers before sourcing. Repeated small marks
+  can matter more than a large backing, and coincident frames may hold a device and its screen.
+- `foreground_slots` gives an additional selection in reading order. Use its count with `--images`, supply that
+  many ratios to `--aspects` or pass that many files to `study.photos` or the demo's `--auto-slots`.
+  A complete layout takes precedence over a foreground selection when both fit equally well.
+  For instance, C061 normally selects the large picture. Four files select its lower windows in order
+  4, 3, 2, 5. Use `slots=[...]` to override a selection. The original picture numbers and stacking order stay intact.
+
+Use `--family` with a job to find a particular kind of studio composition.
+The [studio catalog](../../templates/compositions/studio.regions.json) has stable, nonconsecutive study numbers.
+In `svg_slide.py`, `s.study()` accepts either `(catalog, page=N, frame=...)` or the preview handle directly (`s.study("studio:380")`, `s.study("C077")`, `s.study("B485")`, defaulting `frame` to `s.canvas`).
+Use the returned catalog and page together. A study number identifies a geometry reference, independent of the page being authored.
+
+| Studio study | What to try | When the material changes |
+|---|---|---|
+| 380 · continuous view | One picture across four stepped openings | Shift a seam away from the subject's axis. Keep the horizon aligned. |
+| 331 · lead with supporting views | Three independent pictures within two shared arcs | Widen the lead around its defining action. Give peers equal weight if the hierarchy disappears. |
+| 413 · curved collection | Six upright pictures along one arc | Let the longest line determine the inside opening. Keep originals intact for inspection. |
+| 416 · annotated timeline | One winding band between eight milestones | Reflow the text first. Change each edge independently to clear its nearest labels. |
+| 388 · persistent index | Five files for a large view and five thumbnails | Keep the index steady. Repeat the selected source with an independent crop. |
+
+```bash
+python3 skills/ppt-master/scripts/composition_recall.py --list --catalog studio.regions.json
+python3 skills/ppt-master/scripts/composition_recall.py --role cover --role section --sample 6 --images 1 --tone restrained --preview divider_picks.png
+python3 skills/ppt-master/scripts/composition_recall.py --role toc --sample 3 --preview toc_picks.png
+python3 skills/ppt-master/scripts/composition_recall.py --job overview --items 1 --role cover --tone restrained --aspects 16:9 --sample 3 --preview windows.png
+python3 skills/ppt-master/scripts/composition_recall.py --catalog studio.regions.json --page 413 --frame 0 0 1280 720 --preview arc.svg
+python3 skills/ppt-master/scripts/photo_layout_demo.py --layout study --catalog studio.regions.json --page 380 --auto-slots --text 2 64 "Dusk" coast.jpg
+```
+
+- `--role cover|toc|section|content|ending` (repeatable, matching `data-pptx-page-role`; breathing/quote pause slides draw from `section` or `ending`) filters `--list`, `--sample`, and `--job` queries by each study's natural structural role (`roles`). Optional `--tone restrained|expressive` narrows silhouettes by visual register (`restrained` architectural/geometric contours for formal/executive topics vs `expressive` organic/sculpted shapes for cultural/creative decks) across `--sample`, `--list`, and `--job` (including formal `references`, where `restrained` filters out `expressive` silhouettes while keeping neutral data layouts). `--sample [N]` (default `3`, optional `--seed` for tests; auto-infers `--list` when no other mode is given; accepts `--images`, `--aspects`, `--reorder`, `--reserve`, `--technique`, `--frame`, and `--exclude`) draws up to `N` sculpted silhouettes from shipped `studio` studies plus curated `creative`/`business` gems (`C003`, `C007`, `C014`, `C016`, `C022`, `C030`, `C044`, `C053`, `C063`, `C099`, `B201`, `B450`, `B485`, `B506`, `B527`) across distinct contour buckets (`lattice`, `organic-aperture`, `arch-capsule`, `sweeping-curve`, `geometric-slanted`) while holding `folded-ribbon` panels out of the default surprise pool (returning fewer than `N` if exhausted rather than padding). Vetted `flexible` multi-window studies compete in tier 1 on single-photo draws via continuous panorama binding, bucket fill weights candidates directly rather than pinning small buckets, and presentation order shuffles within equal rank tiers so no single silhouette pins slot 1. Without `--tone`, `cover`/`section`/`ending` draws of `N >= 2` automatically surface both a `restrained` and an `expressive` silhouette when available at the best clearance tier. Unfiltered `--list --role` previews cap at 18 curated-first tiles with a stderr note. For single-photo draws outside content-only mode, `--sample` surfaces both an unbroken single-window opening and multi-window apertures when available at the best clearance tier. With `--job`, it appends a disjoint `sampled` list honoring `--role`, `--tone`, `--aspects`, `--reserve`, `--technique` and `--exclude` (also supported on `--list` / `--list --method`; equivalent handles like `C34`, `C034`, `creative:34` normalize together). Pass `--exclude` only when you want fresh variation rather than reusing one contour for series continuity.
+- Shortlisted and sampled studies include a compact objective `framing` summary (`windows`, `span_ar`, `slot_ar`, `coverage`, `center` [`"open"`/`"gap"`], and `pan_axis` when a single aspect is supplied) plus descriptive `contour` tags (printed on `--preview` tiles), `tone` (`"restrained"` or `"expressive"`), `roles`, `flexible: true` on vetted `1..W` multi-window studies, and `caution` notes on folded/warped ribbon studies (`studio:307`, `165`, `397`, `159`, `331`, `337`). `--reserve` tests actual clip-contour intersection when a clipped picture's bounding box overlaps the reserved copy zone.
+- `--preview` writes the selected geometry in result order to a new SVG or PNG. PNG uses rsvg-convert or CairoSVG. Color bars mark copy positions. Rebuild lettering, props, foreground cutouts, masks and motion for the new content.
+- Optional `family` groups related compositions. The `cue` describes what to notice. Use these as design references only. `images` counts embedded image objects, `picture_windows` counts main windows and `photo_inputs` counts files to supply.
+- Curated `picture_slots` list the main picture numbers in input order, including important edge fragments. Other studies use estimated windows in reading order. `study.slots` still addresses all regions in object order.
+- Optional `picture_sources` maps each selected window to a one-based input number. For instance, study 388 uses five files for a hero and five thumbnails. The first file appears twice with independent crops. Repeated sources retain their assignments under `--reorder`. The least retained area across each file's windows determines its `box_retained`.
+- `panorama: true` registers one file across several windows. A `panorama` family query prefers registered windows. One aspect fits their enclosing rectangle, gaps included. `binding.slots` lists all participating windows. With `--page` and one aspect, `binding.crops` gives the centered source fractions for each window. For independent views use one file per selected slot.
+
+```python
+study = s.study("studio.regions.json", page=380, frame=s.canvas)
+views = study.photos("ridge.jpg", group="ridge", focal=(.6, .5))
+# Flexible 1..W binding on a vetted multi-window study (single atomic call preserves original paint order):
+# - panorama=True spans 1 photo across a multi-window collage (e.g. studio:285 or C044)
+# - panorama=False places W independent photos into a panorama study (e.g. studio:258)
+# - slot_groups spans adjacent windows continuously for one source while placing independent sources in others:
+mix = s.study("studio:165").photos(["scene.jpg", "detail.jpg"], slot_groups=[[1, 2], [3]], group="views")
+# Optional matching-contour path for a spare window accent tile:
+spare_path = study.clip(4)
+```
+
+One focal point applies to the whole panorama. Editing a window's `.box` before placement recomputes the common crop.
+Use `ids` for one animation target per window. Check that the new subject clears the seams.
+For an inward-curving photo wall with a variable number of pictures, let the rows adapt to the available views with
+`g.photos(*box, files, layout="wall", bend=.48, gap=6)`.
 
 ### Picture treatments from a composition study
 
@@ -219,7 +310,7 @@ targets = study.photos(["low.jpg", "high.jpg"], ids=["low", "high"], techniques=
 ```
 
 - `study.pictures` lists main windows and `study.texts` lists copy frames, each in reading order. Each slot retains its original `.key` and editable `.box`, e.g. `g.text_box(study.texts[0].box, title, size=32)`. `study.slots["picture-2"]` addresses any original window, including backgrounds and accents.
-- Supply one file per main window or select original numbers with `slots=[3, 1]` or `slots=ref["binding"]["slots"]` after `--reorder`. Use `group="views"` instead of `ids` for one playback unit. Both forms preserve picture stacking and return `(group, frame)` pairs in input order.
+- Supply `study.photo_inputs` files, or select specific original windows with `slots=[3, 1]`. For reordered peers use `slots=ref["binding"]["slots"]`. Use `group="views"` instead of `ids` for one playback unit. Both forms preserve picture stacking and return `(group, frame)` pairs in window order.
 - Before placement, assign a new frame to a slot’s `.box`. Clips follow the new frame. `study.photos` applies only the requested `techniques` from unambiguous picture links, including picture fills. Older catalogs without links still supply geometry. Pass a positive `scale` to resize physical lengths. Shared `Group.photo` keywords override catalog settings. Slot options win last, e.g. `study.pictures[0].options.update(clip=None, fit="contain")`.
 - For manual construction, `composition_recall` still exposes `read_catalog`, `catalog_regions`, `catalog_clips` and `catalog_picture_styles`. The latter returns all supported picture settings when called without `techniques`. Page-wide `treatments` can include separate decorations, type and gradients outside the picture controls.
 
@@ -265,7 +356,7 @@ python3 skills/ppt-master/scripts/photo_layout_demo.py --layout inspect --detail
 
 For `album` or `gallery`, use independent pictures. The composer fits rows or columns of intact originals, centers the entire arrangement and leaves any extra space at the outside. Album justifies rows or columns with the requested gutter. Gallery displays each image at equal area, with at least the requested spacing. Omit focal controls, source insets and shape adjustments. Use `reorder=True` (`--reorder` in the demo) only for unordered peers. It can group similar proportions without changing which source, caption, alt or animation ID belongs to each frame. Return order stays in source order. For a reading sequence keep the default. Code that plans geometry only can pass `aspects=[w1/h1, w2/h2, ...]` to `photo_windows(..., layout="album")`. For manually placed captions, reserve `caption_h=40` below each picture and place `g.text_box((box.x, box.bottom, box.w, 40), label, size=22)` in its group. The demo also supports one `--label` per source in input order.
 
-For `study`, inspect the page in the chosen content-free catalog. Bind one source per picture in catalog object order or repeat `--slot N` in input order to select specific picture numbers. Use `--auto-slots` for the main windows in left-to-right rows, optionally with `--reorder` to improve fitting. Use explicit slots for directed sequences or to override the main-window estimate. The slide retains the selected windows' drawing order. For editable copy repeat `--text N SIZE COPY` against numbered text frames. Inspect wrapping and contrast. Geometry is automatic, picture treatments are opt-in via repeated `--technique`. Check the available `picture_options` first. For a shadow on a matching paper mount use `--backing "#FFFFFF" --shadow` alone. `--technique shadow` keeps the original effect on the picture. This one-slide study uses the new assets and local numeric regions only. Use the native bank for an explicit full-page reconstruction.
+For `study`, inspect the page in the chosen content-free catalog. Bind one source per picture in catalog object order or repeat `--slot N` in input order to select specific picture numbers. Use `--auto-slots` for the main windows and registered panoramas per [composition study lookup](#composition-study-lookup). Use `--reorder` only for interchangeable views. The slide retains the selected windows' drawing order. For editable copy repeat `--text N SIZE COPY` against numbered text frames. Inspect wrapping and contrast. Geometry is automatic, picture treatments are opt-in via repeated `--technique`. Check the available `picture_options` first. For a shadow on a matching paper mount use `--backing "#FFFFFF" --shadow` alone. `--technique shadow` keeps the original effect on the picture. This one-slide study uses the new assets and local numeric regions only. Use the native bank for an explicit full-page reconstruction.
 
 For `inspect`, supply a single local image and repeat `--detail X Y W H` in source fractions. Use one `--label` per region or omit all labels. Use `--circle` for round views, and `--guide "#D29A52"` for optional locators and connecting lines. Check leader crossings in the preview.
 
@@ -287,7 +378,7 @@ For independent entrances or Morph, use `s.photo_groups(*box, files, ids=names, 
 - On one `g.photo` or an array, `overlay=slide.scrim_fill(side="bottom", extent=.5)` adds a native gradient along that contour. Extent is the fraction of the frame covered by the fade. An explicit overlay replaces the automatic one. A translucent color or another local paint works too. Keep these flat layers off projected 3D faces and transparent cutouts.
 - With a sequence, omit `count` and supply optional per-picture `focals` (normalized cover offsets, `None` centers). With a single path, set `count` and optionally a single `focal`. The latter fits the parent once and projects each window through the same transform. It preserves the portion of the scene hidden by gaps. `alts` supplies one description per window in either mode.
 - With `g.photo` or `s.bg_photo`, pass `keep=(u,v,w,h)` in source fractions to preserve one required region during cover fitting. Include breathing room in the region. An optional `avoid=(x,y,w,h)` reserves a text box in slide coordinates before rotation. The crop pans on the available axis, keeping the subject near the center while clearing that box and the actual silhouette. For independent windows use `keeps=[region,None,...]` or one `--keep U V W H` per input in the demo. Built-in labels reserve their own boxes. A single photo takes only one of `keep`, `focal`, or `crop`. Use intact prints or change the frame when the region cannot fit. Inspect the result after applying perspective or other effects.
-- Use two or more windows. `strip` shares a baseline. `fan` spans concentric elliptical arcs. `bow` and `wave` share a smooth ribbon. `slant` and `fold` use parallel or alternating cuts. `seam` requires exactly two. `steps` increases in height. `focus` reserves the first image at left. `mosaic` clips perpendicular bisectors around user-supplied normalized `centers`, in image order.
+- Use two or more windows. `strip` shares a baseline. `fan` spans concentric elliptical arcs. `bow` and `wave` share a smooth ribbon. `wall` balances pictures across rows with a common inward curve. Its `bend` is the fraction of total height lost at the center. `slant` and `fold` use parallel or alternating cuts. `seam` requires exactly two. `steps` increases in height. `focus` reserves the first image at left. `mosaic` clips perpendicular bisectors around user-supplied normalized `centers`, in image order.
 - For mixed proportions, `layout="poster"` sizes rows or columns from source aspects and fills the frame using cover crops. Every tile in a chosen partition retains the same fraction before masking. Use `reorder=True` only for interchangeable subjects. Check the crop or use `keeps` for critical regions. For any cropped array, `clip="arch"` (CLI `--clip arch`) intersects all windows with a common silhouette before fitting. Each must remain connected. For a panorama use a single picture and `layout="strip"` with `count`. A paper mount or an intact album cannot be cut.
 - `gap` measures physical separation normal to straight cuts and horizontal separation along curved seams. `bend` is a fraction strictly between zero and one, default 0.36 (0.56 for the lead width in `focus`). It controls relative band displacement, panel shear, seam control offset, first step inset or lead width. `strip` and `mosaic` have no bend.
 - With `layout="fan"` set `bend` to the outer arc rise divided by fan height and optional `inner_ratio` (CLI `--inner-ratio`) to the distance between inner tips divided by the distance between outer tips. Both fractions lie strictly between zero and one. Omit `inner_ratio` to keep the default curvature. For example, `bend=.375, inner_ratio=.725` opens the lower arc for a longer title.

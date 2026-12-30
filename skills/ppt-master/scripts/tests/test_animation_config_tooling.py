@@ -23,6 +23,7 @@ from svg_to_pptx.animation_config import (  # noqa: E402
     build_scaffold,
     ordered_animation_effects,
     validate_animation_config,
+    validate_animation_config_errors,
 )
 from svg_to_pptx.pptx_package import cli  # noqa: E402
 
@@ -54,6 +55,66 @@ class AnimationConfigToolingTests(unittest.TestCase):
             code = animation_main([command, str(self.root), *args])
         self.assertEqual(code, expected, stderr.getvalue())
         return stderr.getvalue() if expected else stdout.getvalue()
+
+    def test_unknown_effect_reports_one_short_suggestion_at_its_source(self) -> None:
+        config = {'slides': {'01': {'groups': {'hero': {'effects': [{'effect': 'fadeIn'}]}}}}}
+        (self.root / 'animations.json').write_text(json.dumps(config), encoding='utf-8')
+        error = self._run('validate', expected=1)
+        self.assertEqual(len(error.splitlines()), 1)
+        self.assertLess(len(error), 300)
+        self.assertIn('slides["01"].groups["hero"].effects[0]', error)
+        self.assertIn("unknown animation effect 'fadeIn'", error)
+        self.assertIn("'fade'", error)
+        self.assertIn("'entrance_fade'", error)
+        self.assertIn('pptx_animations.py --list', error)
+
+    def test_inherited_effect_errors_do_not_hide_independent_issues(self) -> None:
+        config = {
+            'defaults': {'animation': {'effect': 'fadeIn'}},
+            'slides': {'01': {
+                'animation': {'repeat_count': 2},
+                'groups': {'a': {'repeat_duration': 1}, 'b': {'effect': 'fadeIn'}},
+            }},
+        }
+        errors = validate_animation_config_errors(config)
+        unknown = [item for item in errors if 'unknown animation effect' in item]
+        self.assertEqual(len(unknown), 2)
+        self.assertIn('defaults animation', unknown[0])
+        self.assertIn('groups["b"]', unknown[1])
+        self.assertTrue(any('groups["a"]' in item and 'mutually exclusive' in item for item in errors))
+
+    def test_reference_checks_do_not_repeat_invalid_effects_or_skip_trigger_targets(self) -> None:
+        _write_svg(self.root, '01', (
+            '<g id="hero"><circle r="20"/></g>'
+            '<g id="bg" data-pptx-layer="master"><rect width="1280" height="720"/></g>'
+        ))
+        for group in ('hero', 'bg'):
+            with self.subTest(group=group):
+                entry = {'effect': 'fadeIn', 'trigger_shape': 'missing'}
+                config = {'slides': {'01': {'groups': {group: entry}}}}
+                errors = validate_animation_config_errors(config) + validate_animation_config(self.root, config)
+                self.assertEqual(len(errors), 2, errors)
+                self.assertIn('fadeIn', errors[0])
+                self.assertIn('references missing group', errors[1])
+
+        entry = {'effects': [{'effect_options': {}}]}
+        config = {'slides': {'01': {'groups': {'hero': entry}}}}
+        errors = validate_animation_config_errors(config) + validate_animation_config(self.root, config)
+        self.assertEqual(len(errors), 1, errors)
+        self.assertIn('.effects[0].effect is required', errors[0])
+
+    def test_animation_name_checks_keep_type_and_option_errors(self) -> None:
+        for animation, message in (
+            ({'effect': None}, 'effect must be a string'),
+            ({'effect_options': {}}, 'requires an explicit effect'),
+            ({'effect': 'fly_left', 'effect_options': {'direction': 'right'}}, 'conflicts'),
+            ({'effect': 'entrance_fdae'}, 'entrance_fade'),
+            ({'effect': 'zzzzzzzz'}, 'pptx_animations.py --list'),
+        ):
+            with self.subTest(animation=animation):
+                errors = validate_animation_config_errors({'slides': {'01': {'animation': animation}}})
+                self.assertEqual(len(errors), 1)
+                self.assertIn(message, errors[0])
 
     def test_unlisted_group_inherits_nearest_order_after_a_decrease(self) -> None:
         groups = {'a': {'order': 3}, 'b': {'order': 1}, 'd': {'order': 2}}
@@ -324,6 +385,56 @@ class AnimationConfigToolingTests(unittest.TestCase):
             },
         }
         self.assertEqual(validate_animation_config(self.root, good_config), [])
+
+    def test_discover_morph_candidates_finds_shared_subjects_and_rejects_noise(self) -> None:
+        from svg_to_pptx.animation_config import discover_morph_candidates
+
+        _write_svg(
+            self.root,
+            '01_overview',
+            '<g id="logo" data-pptx-role="logo" data-pptx-bounds="40 20 80 40">'
+            '<image href="../images/brand.png" x="40" y="20" width="80" height="40"/></g>\n'
+            '<g id="static-bg" data-pptx-bounds="0 0 1280 720">'
+            '<image href="../images/backdrop.jpg" x="0" y="0" width="1280" height="720"/></g>\n'
+            '<g id="hero-wide" data-pptx-bounds="0 0 1280 720">'
+            '<image href="../images/pavilion.jpg" x="0" y="0" width="1280" height="720"/></g>\n'
+            '<g id="stage-dot" data-pptx-bounds="100 640 24 24"><circle cx="112" cy="652" r="12" fill="#2563EB"/></g>\n'
+            '<g id="card" data-pptx-bounds="80 200 300 120"><rect x="80" y="200" width="300" height="120"/></g>\n'
+            '<g id="sales-chart" data-pptx-replace-with="chart" data-pptx-bounds="80 350 400 200">'
+            '<image href="../images/chart.png" x="80" y="350" width="400" height="200"/></g>',
+        )
+        _write_svg(
+            self.root,
+            '02_detail',
+            '<g id="logo" data-pptx-role="logo" data-pptx-bounds="1160 20 80 40">'
+            '<image href="../images/brand.png" x="1160" y="20" width="80" height="40"/></g>\n'
+            '<g id="static-bg" data-pptx-bounds="0 0 1280 720">'
+            '<image href="../images/backdrop.jpg" x="0" y="0" width="1280" height="720"/></g>\n'
+            '<g id="pavilion-inset" data-pptx-bounds="760 140 440 300">'
+            '<image href="../images/pavilion.jpg" x="760" y="140" width="440" height="300"/></g>\n'
+            '<g id="stage-dot" data-pptx-bounds="420 640 24 24"><circle cx="432" cy="652" r="12" fill="#2563EB"/></g>\n'
+            '<g id="card" data-pptx-bounds="500 200 300 120"><rect x="500" y="200" width="300" height="120"/></g>\n'
+            '<g id="sales-chart" data-pptx-replace-with="chart" data-pptx-bounds="600 350 400 200">'
+            '<image href="../images/chart.png" x="600" y="350" width="400" height="200"/></g>',
+        )
+        candidates = discover_morph_candidates(self.root)
+        pairs = {(c.source_group_id, c.destination_group_id, c.reason) for c in candidates}
+        self.assertEqual(
+            pairs,
+            {
+                ('hero-wide', 'pavilion-inset', 'shared-image'),
+                ('stage-dot', 'stage-dot', 'shared-shape-id'),
+            },
+        )
+        # Both list-groups and scaffold --auto-plan surface [morph-candidates] without altering scaffold JSON.
+        list_out = self._run('list-groups')
+        self.assertIn('[morph-candidates]', list_out)
+        self.assertIn('hero-wide -> pavilion-inset', list_out)
+        self.assertIn('stage-dot -> stage-dot', list_out)
+        scaffold_out = self._run('scaffold', '--auto-plan')
+        self.assertIn('[morph-candidates]', scaffold_out)
+        cfg = json.loads((self.root / 'animations.json').read_text(encoding='utf-8'))
+        self.assertNotIn('morph', cfg['slides']['02_detail'])
 
 
 if __name__ == '__main__':

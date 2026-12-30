@@ -68,6 +68,7 @@ import random
 import re
 import zipfile
 from dataclasses import dataclass, replace
+from difflib import get_close_matches
 from pathlib import Path
 from typing import Any, Mapping, Sequence
 from xml.etree import ElementTree as ET
@@ -529,9 +530,14 @@ def normalize_animation_effect(
         valid.extend(ANIMATION_MODES)
     if allow_none:
         valid.append('none')
-    raise ValueError(
-        f'unknown animation effect {effect!r}; valid effects: {", ".join(valid)}'
-    )
+    matches = get_close_matches(effect.casefold(), valid, n=3)
+    if matches and matches[0] in ANIMATION_ALIASES:
+        matches.insert(1, ANIMATION_ALIASES[matches[0]])
+    message = f'unknown animation effect {effect!r}.'
+    if matches:
+        suggestions = list(dict.fromkeys(matches))[:3]
+        message += ' Did you mean ' + ', '.join(map(repr, suggestions)) + '?'
+    raise ValueError(message + ' See pptx_animations.py --list for all presets.')
 
 
 def _finite_number(value: object, field: str) -> float:
@@ -3761,7 +3767,14 @@ def describe_animation_effect(effect: object) -> dict[str, Any]:
         }
         if raw_spec.get('type') == 'enum':
             spec['values'] = list(raw_spec['values'])
-        if name == 'direction':
+        if name == 'direction' and canonical in ('entrance_fly', 'entrance_peek'):
+            spec['note'] = (
+                'Origin side. Use left to enter from the left, right from the right, '
+                'up from above and down from below.'
+            )
+        elif name == 'direction' and canonical in ('exit_fly', 'exit_peek'):
+            spec['note'] = 'Destination side. Use right to leave toward the right.'
+        elif name == 'direction':
             spec['note'] = (
                 'the direction the motion travels; PowerPoint names the origin '
                 'edge, so right = "From Left", left = "From Right", down = '

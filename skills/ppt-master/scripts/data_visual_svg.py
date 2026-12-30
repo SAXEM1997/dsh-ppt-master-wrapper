@@ -7,14 +7,15 @@ See docs/data-visual.md for the authoring contract.
 
 Usage:
     python3 scripts/data_visual_svg.py describe [TYPE ...]
-    python3 scripts/data_visual_svg.py describe TYPE [TYPE ...] --compact
-    python3 scripts/data_visual_svg.py render --input FILE_OR_DASH [--check-only]
+    python3 scripts/data_visual_svg.py describe TYPE [TYPE ...] (--compact | --example)
+    python3 scripts/data_visual_svg.py render --input FILE_OR_DASH [--check-only] [-o PATH]
     python3 scripts/data_visual_svg.py batch --input FILE_OR_DASH [--check-only] [--output-dir DIR]
     python3 scripts/data_visual_svg.py expand PROJECT_OR_SVG
     python3 scripts/data_visual_svg.py verify PROJECT_OR_SVG [--tolerance PX] [--json]
 
 Examples:
     python3 scripts/data_visual_svg.py describe column_chart
+    python3 scripts/data_visual_svg.py describe line --example
     python3 scripts/data_visual_svg.py render --input - < chart.json
 
 Dependencies:
@@ -37,17 +38,65 @@ from console_encoding import configure_utf8_stdio, read_utf8_stdin  # noqa: E402
 
 configure_utf8_stdio()
 
-from fragment_batch import add_batch_parser, describe_fragments, run_batch  # noqa: E402
+from fragment_batch import (  # noqa: E402
+    add_batch_parser,
+    describe_fragments,
+    emit_fragment,
+    run_batch,
+)
 from visualization_layout import render  # noqa: E402
 from visualization_layout.expand import expand, load_spec  # noqa: E402
 from visualization_layout.spec import (  # noqa: E402
+    BARS,
     CHARTS,
+    DUAL,
     TABLES,
     LayoutError,
     describe,
     describe_compact,
     native_enabled,
 )
+
+
+def _describe_scope(name: str) -> str:
+    """Resolve short chart names without changing the JSON render contract."""
+    if name in ("column", "bar"):
+        raise argparse.ArgumentTypeError(
+            f"{name!r} is ambiguous. Choose a single-series, grouped or stacked type from {', '.join(BARS)}"
+        )
+    if name in ("combo", "combo_chart"):
+        return DUAL
+    if name in ("box", "boxplot", "box_plot", "box_plot_chart"):
+        return "box_plot"
+    chart = f"{name}_chart"
+    return chart if chart in CHARTS else name
+
+
+def _describe_inputs(parser, args):
+    """Keep template references separate from runnable generator schemas."""
+    scopes = args.scope
+    if args.example:
+        if not scopes or any(name not in CHARTS + TABLES for name in scopes):
+            parser.error("--example requires one or more concrete chart or table types")
+        examples = [info["example"] for info in describe_compact(scopes)["types"].values()]
+        return examples[0] if len(scopes) == 1 else examples
+    kinds = [name for name in scopes if name != "box_plot"]
+    if args.compact:
+        if not scopes or any(k not in CHARTS + TABLES for k in kinds):
+            parser.error("--compact requires one or more concrete chart or table types")
+        result = describe_compact(kinds) if kinds else {"shared": {"fields": {}, "required": []}, "types": {}}
+    elif kinds or not scopes:
+        result = describe_fragments(parser, kinds, ("chart", "table", *CHARTS, *TABLES), describe)
+        if len(kinds) == 1 and len(scopes) > 1:
+            result = {"items": {kinds[0]: result}}
+    else:
+        result = {}
+    if "box_plot" in scopes:
+        from visualization_catalog import resolve_visualization_reference, visualization_resolution_payload
+
+        entry = resolve_visualization_reference("chart/box_plot_chart")
+        result["templates"] = {"box_plot": dict(visualization_resolution_payload(entry), summary=entry.summary)}
+    return result
 
 
 def _batch_visual(data, result):
@@ -71,11 +120,16 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     commands = parser.add_subparsers(dest="command", required=True)
     schema = commands.add_parser("describe", help="Print JSON schemas for one or more types or families")
-    schema.add_argument("scope", nargs="*", metavar="TYPE",
-                        help="chart, table or " + ", ".join(CHARTS + TABLES))
-    schema.add_argument("--compact", action="store_true", help="Share fields and include runnable examples")
+    schema.add_argument("scope", nargs="*", metavar="TYPE", type=_describe_scope,
+                        help="chart, table, a shorthand (line, combo, box for the SVG template) or "
+                             + ", ".join(CHARTS + TABLES))
+    formats = schema.add_mutually_exclusive_group()
+    formats.add_argument("--compact", action="store_true", help="Share fields and include runnable examples")
+    formats.add_argument("--example", action="store_true",
+                         help="Print a render input for one type or a batch array for multiple types")
     generate = commands.add_parser("render", help="Emit one measured SVG group")
     generate.add_argument("--input", required=True, help="JSON file, or - for stdin")
+    generate.add_argument("-o", "--output", type=Path, metavar="PATH", help="Write UTF-8 SVG instead of stdout")
     generate.add_argument("--check-only", action="store_true", help="Return only a preflight receipt")
     add_batch_parser(commands)
     apply = commands.add_parser("expand", help="Expand keyed JSON stubs in place")
@@ -90,12 +144,7 @@ def main(argv: list[str] | None = None) -> int:
         return run_batch(args, _batch_visual, kind=None, type=None, native_ready=False)
     try:
         if args.command == "describe":
-            if args.compact:
-                if not args.scope or any(k not in CHARTS + TABLES for k in args.scope):
-                    schema.error("--compact requires one or more concrete chart or table types")
-                result = describe_compact(args.scope)
-            else:
-                result = describe_fragments(schema, args.scope, ("chart", "table", *CHARTS, *TABLES), describe)
+            result = _describe_inputs(schema, args)
         elif args.command == "expand":
             result = expand(args.path)
         elif args.command == "verify":
@@ -109,7 +158,7 @@ def main(argv: list[str] | None = None) -> int:
             data = load_spec(source)
             group = render(data)
             if not args.check_only:
-                print(group)
+                emit_fragment(group, args.output)
                 return 0
             result = {"ok": True, "key": data["key"], "native": native_enabled(data)}
         print(json.dumps(result, ensure_ascii=False, separators=(",", ":")))

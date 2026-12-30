@@ -30,7 +30,7 @@ Author editable DrawingML presets and PowerPoint-style Boolean contours. For all
 
 Bounds are axis-aligned in the parent’s local coordinates after the shape’s own frame-center rotation. They can extend outside the painted area. For rotated labels check the actual lettering against `text_corners_px` and match the shape’s `transform` when rotating from the original layout. Check the `chevron` notch and `donut` / `blockArc` holes. A `pie` can yield negative extents. For solved diagrams use the solver’s measured insets.
 
-Use `data-pptx-frame` for `<g>`. A `<rect>` or `<clipPath>` may instead use `x`/`y`/`width`/`height`. Supply adjustments via `data-pptx-adj="adj=25%"` or `data-pptx-av-<guide>`. Shapes accept `data-pptx-rotate` or centered `transform="rotate(deg cx cy)"`, `data-pptx-shape-name`, `filter="url(#id)"`, template atom attributes and direct SVG paint, stroke and marker attributes.
+Use `data-pptx-frame` for `<g>`. A `<rect>` or `<clipPath>` may instead use `x`/`y`/`width`/`height`. Supply one or more adjustments via `data-pptx-adj="adj1=12%;adj2=14deg;…"` (semicolon- or comma-separated `deg`/`%`/integer values; inspect `describe --compact` `adjustment_notes` for guide roles and clamping) or `data-pptx-av-<guide>`. Shapes accept `data-pptx-rotate` or centered `transform="rotate(deg cx cy)"`, `data-pptx-shape-name`, `filter="url(#id)"`, template atom attributes and direct SVG paint, stroke and marker attributes.
 
 **Ordering** — Expand presets before reading SVG operands or stamping SVG-first chart/table fallbacks. For JSON Boolean operands use `"type":"preset"` directly. Keep presets outside `icons/`, `<symbol>` and local `<use>` targets.
 
@@ -66,8 +66,8 @@ Use `data-pptx-frame` for `<g>`. A `<rect>` or `<clipPath>` may instead use `x`/
 
 | Context | Handoff |
 |---|---|
-| Slide | Put one XML-escaped JSON spec in `<g id="..." data-pptx-boolean='…'/>` using group coordinates. Run `shape_boolean_svg.py expand <project_path>` |
-| Local `svg_draft.py` fragment | `d.boolean(operation, operands, fill=paint, elem_id=name)` accepts Draft gradients, alpha paints and optional `piece_fills` |
+| Slide | Put one XML-escaped JSON spec in `<g id="..." data-pptx-boolean='…'/>` using group coordinates (auto-expanded by `quick-verify`; see [`executor-base.md`](./executor-base.md) §3 for manual expansion order) |
+| Local `svg_draft.py` fragment | `d.boolean(operation, operands, fill=paint, elem_id=name)` accepts Draft gradients, alpha paints, optional `piece_fills` and `exclude_cutters` |
 | Direct output | `shape_boolean_svg.py render-spec --input -` takes one spec with `id`, an array or a `shared`/`items` wrapper |
 | Existing SVG | `shape_boolean_svg.py render - --operation subtract --source body --source cutout --id result` (§6) |
 

@@ -260,8 +260,22 @@ class MermaidTests(unittest.TestCase):
         self.assertEqual(len(g.findall("./g[@data-pptx-prst='ellipse'][@data-pptx-shape-name]")), 4)
         self.assertTrue({"Working", "check goods", "finish", "ready"} <= set(g.itertext()))
 
+    def test_frame_spellings_and_range_checks(self) -> None:
+        args = ("render", "--input", "-", "--frame")
+        code = "flowchart LR\nA --> B"
+        for frame in (("500", "220", "380", "380"), ("500 220 380 380",),
+                      ("500,220,380,380",), ("500, 220, 380, 380",)):
+            with self.subTest(frame=frame):
+                group = self._run(*args, *frame, stdin=code)
+                self.assertEqual(group.get("data-pptx-bounds"), "500 220 380 380")
+        for bad in ("-1,0,380,380", "0 0 0 380", "0,0,380,nan"):
+            with self.subTest(bad=bad):
+                error = self._run(*args, bad, stdin=code, status=2)
+                self.assertIn("expected frame", error["error"])
+
     def test_cli_file_and_json(self) -> None:
         schema = self._run("describe")
+        self.assertEqual(self._run("describe", "--compact"), schema)
         self.assertEqual(schema["kinds"], ["flowchart", "sequenceDiagram", "stateDiagram-v2"])
         self.assertEqual(ET.fromstring(schema["stub"]).get("data-pptx-mermaid"), "1")
         raw = self.project / "demo.mmd"
@@ -281,12 +295,47 @@ class MermaidTests(unittest.TestCase):
         tiny = self._run("render", "--input", raw, "--frame", "0,0,3,4", "--check-only", status=2)
         self.assertEqual(tiny["min_required"], self._run("render", "--input", raw, "--check-only")["min_required"])
 
+    def test_render_output_aliases_preserve_standalone_svg_and_receipt(self) -> None:
+        code = "flowchart LR\nA[开始] --> B[完成]"
+        path = self.project / "flow.svg"
+        args = ("render", "--input", "-")
+        expected = self._run(*args, "--out", path, stdin=code)
+        svg = path.read_text(encoding="utf-8")
+        for flag in ("-o", "--output"):
+            with self.subTest(flag=flag):
+                path.write_text("unchanged", encoding="utf-8")
+                self.assertEqual(self._run(*args, flag, path, stdin=code), expected)
+                self.assertEqual(path.read_text(encoding="utf-8"), svg)
+
     def test_numbered_errors(self) -> None:
         for code in ("graph TD\nA -->", "graph LR\nA[(Bad]", "sequenceDiagram\nelse Who",
-                     "stateDiagram\nstate S {", "graph TD\nA:::missing", "sequenceDiagram\nB->>A"):
+                     "stateDiagram\nstate S {", "graph TD\nA:::missing", "sequenceDiagram\nB->>A",
+                     'flowchart LR\nA -->|"missing pipe" B',
+                     'flowchart LR\nA -->|"unterminated| B',
+                     'flowchart LR\nA -->|"unfinished| B -->|"def"| C',
+                     'flowchart LR\nA -->|"yes" extra| B',
+                     "flowchart LR\nclassDef bad fill:#fee,,stroke:#333"):
             with self.subTest(code=code):
                 error = self._run("render", "--input", "-", stdin=code, status=2)
                 self.assertIn("line 2:", error["error"])
+
+    def test_classdef_rgb_trailing_comma_and_quoted_edge_labels(self) -> None:
+        code = (
+            'flowchart LR\n'
+            'A[Input]:::hot -->|"yes | no"| B[Check]\n'
+            'B -- "step 1 --> step 2" --> C[Done]\n'
+            'C -->| "a | b" | D[Next] -->|"c | d"| E[End]\n'
+            'classDef hot fill:rgb(255, 238, 238), stroke:rgb(161, 36, 36), color:#651122,\n'
+        )
+        g = self._render(code)
+        shapes = g.findall("./g[@data-pptx-object='shape']")
+        self.assertEqual(len([s for s in shapes if s.get("fill") == "#FFEEEE"]), 1)
+        self.assertEqual(len([s for s in shapes if s.get("stroke") == "#A12424"]), 1)
+        texts = set(g.itertext())
+        self.assertIn("yes | no", texts)
+        self.assertIn("step 1 --> step 2", texts)
+        self.assertIn("a | b", texts)
+        self.assertIn("c | d", texts)
 
     def test_expand_scopes_markers_and_preserves_bytes(self) -> None:
         body = '<defs id="saved"/><rect id="diagram--arrow" width="1" height="1"/>'
