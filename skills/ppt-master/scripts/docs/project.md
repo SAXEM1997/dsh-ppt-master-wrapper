@@ -13,7 +13,7 @@ Main entry point for project setup and validation.
 ```bash
 python3 scripts/project_manager.py init <project_name> [--quick-generate] [--format <registered_format>]
 python3 scripts/project_manager.py import-sources <project_path> <sources...> [--move | --copy] [--no-image-propagation]
-python3 scripts/project_manager.py inspect-reference <project_path> <ref1.pptx> [ref2.pptx ...] [--skip-preview] [--json]
+python3 scripts/project_manager.py inspect-reference <project_path> <ref> [ref ...] [--max-pages N | --pages LIST] [--skip-preview] [--json]
 # Guided Mode after any requested review
 python3 scripts/project_manager.py compile-lock <project_path> [--json]
 python3 scripts/project_manager.py validate <project_path>
@@ -45,14 +45,21 @@ Notes:
 - Without `--dir`, `init` creates the project under the repository's
   `projects/` when run inside the repository checkout, and under
   `<working folder>/projects/` otherwise (skill-only installations).
-- `--format` is optional and accepts registered canvas keys only. Pass it only
-  when the actual canvas exactly matches a registered format.
+- `--format` accepts a registered canvas ID or alias. Omit it for a custom canvas.
 - Without `--format`, `init` creates `<name>_<YYYYMMDD>`; a name that already
   ends in `_<YYYYMMDD>` is used as-is (no second date). Authoring records the
   canvas in the first SVG for Quick Mode or the Design Spec and compiled
   `spec_lock.md` for Guided Mode.
 - With `--format`, `init` preserves the registered form
   `<name>_<format>_<YYYYMMDD>` and normalizes aliases such as `xhs`.
+  A supplied dated directory name stays intact.
+- The `- Canvas format: <id>` line in `README.md` pins the canvas. The deferred
+  marker preserves the entire topic before the date. Project info uses the
+  Design Spec or first SVG when authoring determines the size. In a legacy
+  workspace without a Design Spec it also recognizes the lock's canvas.
+  Only infer a suffix when no explicit source is available. Match the longest
+  registered ID or directory-safe alias. For example, a pinned `banner` in
+  `brand_youtube_banner_20261231` keeps the export name `brand_youtube`.
 - Quick Mode (default) uses `init --quick-generate` to create `svg_output/`
   and `validation/workflow.log` without a README.
 - `import-sources` always copies files outside `projects/` into `sources/`.
@@ -127,8 +134,8 @@ Notes:
   Only projects excluding AI may use `none` for this path. Multiple §VIII
   tables can use separate headers and escaped pipes (`\|`) in descriptions.
 - `scaffold-spec` is an optional starting point. The standalone `scaffold-lock`
-  command supports older manually maintained artifacts. Both require a registered
-  format in the directory name and refuse to overwrite an existing file.
+  command supports older manually maintained artifacts. Both require a resolved
+  registered format and refuse to overwrite an existing file.
   For a current Guided project, use `compile-lock` after approval.
 - `validate` parses the existing Markdown artifacts against
   `templates/schemas/design_spec.schema.json` and
@@ -160,26 +167,74 @@ Notes:
 
 ### Inspect one-off visual references
 
-Use `inspect-reference` in Quick or Guided Mode to study the look of existing
-decks while writing new content. Pass only content sources to `import-sources`.
-For a reusable template across projects, use [Create Template](../../workflows/create-template.md).
+In Quick or Guided Mode, pass any mix of local PPTX, PDF and static PNG, JPG,
+JPEG or WebP files to study their visual design. Keep reference-only files out
+of content conversion, research and `import-sources`. Enumerate content files
+in mixed directories. For recurring use, see [Create Template](../../workflows/create-template.md).
 
 ```bash
-python3 scripts/project_manager.py inspect-reference "projects/demo" "Brand brief.pptx" "Annual report.pptx" --json
+python3 scripts/preflight.py --profile quick --source "sales.xlsx" --require pdf-reference
+python3 scripts/project_manager.py inspect-reference "projects/demo" "Brand.pptx" "Report.pdf" "Chart.png" --json
+python3 scripts/project_manager.py inspect-reference "projects/demo" "Report.pdf" --pages 1,3-5,12 --json
+python3 scripts/project_manager.py inspect-reference "projects/demo" "First.pdf" "Second.pdf" --max-pages 8
 ```
 
-The project directory must exist. The command reads each local `.pptx` in place
-and leaves the project's `sources/`, `images/` and `svg_output/` unchanged.
-Each deck gets a separate `analysis/reference_decks/<slug>/` workspace, including
-the [template importer's](../pptx_template_import.py) own `sources/source.pptx`
-copy. Distinct files with the same stem get suffixes such as `_2` and `_3`.
-Inspecting the same resolved path again replaces its generated workspace.
+The project must exist. Each distinct resolved path gets an isolated
+`analysis/reference_decks/<slug>/` workspace, in input order. Same-stem files
+get suffixes such as `_2` and `_3`. Reinspection replaces that source's workspace,
+including its previews. Include earlier page numbers to keep them. Publication is
+per file. A failed inspection keeps that file's previous results and any earlier
+successful updates. Project-level `sources/`, `images/` and `svg_output/` stay unchanged.
 
-- `analysis/reference_decks/index.json` lists all inspected decks in `references`.
-  With `--json`, stdout contains one object with `index_path` and the `references`
-  from this call. Each entry links to its `summary_path` and optional `contact_sheet`.
-  Output paths are project-relative except for each slide's `svg_file`, which
-  is relative to the deck's `output_dir`.
+`analysis/reference_decks/index.json` lists all inspected references. With
+`--json`, stdout is a single line containing `index_path` and this call's
+`references` (or `error` on inspection failure). Each entry gives `source_type`,
+`source_path`, `summary_path` and ordered `contact_sheets`. Output paths are
+project-relative except for `slides[].svg_file` and `pages[].preview_file`,
+which are relative to `output_dir`.
+
+**Preview sheets** — Review all sheets in order before choosing close-ups.
+Up to 16 pages share `preview/contact_sheet.png`. Longer selections use
+`preview/contact_sheet_01.png`, `preview/contact_sheet_02.png`, … in groups
+of 16 (4 × 4). Badges retain original page numbers. In `summary.json`, the
+index and the JSON receipt, `contact_sheet` points to the first sheet.
+Skipped or unavailable previews return `contact_sheets: []` and `contact_sheet: null`.
+`--skip-preview` omits page PNGs and preview sheets. PDF and image summaries
+contain no body text or OCR. Visible text remains in previews. Never treat
+previews as slide assets or facts.
+
+**PDF selection** — Inspect every page by default (`sampling.method: all`).
+Only PDFs exceeding `--max-pages` (a positive integer, default 100) use
+`uniform` sampling with a warning. It includes both ends, or only page 1 for
+a limit of 1. Use `--pages` to cover omissions or request details from one PDF
+(`explicit`). One-based numbers and inclusive ascending ranges are deduplicated
+in document order without a cap. Other formats may accompany the PDF.
+Both options require a PDF and cannot be combined.
+
+- `page_count` covers the whole file. `sampled_pages` and `pages` describe the
+  selection, including displayed dimensions in points, rotation and orientation.
+- `preview_mode` is `full` for up to 16 selected pages or any explicit `--pages`
+  list. Individual PNGs use a 1440 px long edge (`preview/png/p0008.png`).
+  Larger automatic selections use `overview` with sheets only (`preview_file: null`).
+  Rerun with `--pages 1,3,21,57` for selected layouts after reviewing all sheets.
+  This replaces the overview. `--skip-preview` takes precedence and sets `skipped`.
+- PyMuPDF (`full`) counts fill, stroke and visible text colors, fonts and sizes.
+  Each `count` measures declarations or spans and `page_count` measures coverage
+  across selected pages. Font resources are separate from observed usage.
+- Without compatible PyMuPDF, Poppler needs both `pdfinfo` and `pdftoppm`.
+  Expect `analysis_level: raster`, warnings and `null` for unavailable statistics.
+  Rendered pages supply `top_pixel_colors` unless previews are skipped.
+  Optional `pdffonts` lists font resources. Damaged or password-protected inputs
+  do not trigger fallback. Content PDFs still require PyMuPDF via `--source`.
+
+**Static images** — Pillow validates the actual format and rejects animations,
+multiple frames and unsafe pixel counts. Dimensions in pixels reflect EXIF
+orientation. The normalized PNG and `top_pixel_colors` use a white backdrop.
+`share` estimates the fraction of sampled pixels. `top_fonts` is `null`.
+
+**PPTX** — The [template importer](../pptx_template_import.py) keeps its own
+`sources/source.pptx` copy inside the reference workspace.
+
 - `summary.json` gives canvas and structure counts, theme colors and fonts,
   the 12 most frequent six-digit colors and 8 most frequent font stacks declared
   in `authoring-svg/slide_*.svg`, and per-slide layouts, text samples and images.
@@ -193,10 +248,11 @@ Inspecting the same resolved path again replaces its generated workspace.
   `assets_sheet.png` thumbnail sheet (`assets_sheet`) with `[M/L]` tags and
   zero LibreOffice dependency.
 - A successful LibreOffice render sets `preview_status` to `passed` and writes
-  `preview/contact_sheet.png`. With `--skip-preview` the status is `skipped`.
+  slide PNGs and preview sheets. A temporary copy makes hidden slides visible
+  for the preview so numbers stay aligned. With `--skip-preview` the status is `skipped`.
   Without LibreOffice it is `skipped_no_libreoffice`. A render error returns
   `failed` with a short `preview_error`. Skipped and failed previews keep
-  the extracted visuals and set `contact_sheet` to `null`.
+  the extracted visuals.
 
 ### Verify a Quick or Guided Mode draft
 
@@ -402,14 +458,31 @@ token-unavailable pages plus unique referenced files. Telemetry may be partial;
 it does not measure once-loaded references, source reads, or other session
 context.
 
-Common formats:
-- `ppt169`
-- `ppt43`
-- `xiaohongshu`
-- `moments`
-- `story`
-- `banner`
-- `a4`
+### Canvas formats and aliases
+
+`project_manager.py init`, `svg_quality_checker.py` (including `--all`) and
+`svg_to_pptx.py` share the `--format` vocabulary in
+`project_utils.CANVAS_FORMAT_ALIASES`. The position calculator uses `--canvas`.
+Design Spec §II `Format` and Layout/Deck `canvas_format` accept the same aliases.
+For example, `16x10` means `ppt1610` and `yt_banner` means `youtube_banner`.
+The resolved preset's exact viewBox still applies. Custom canvases specify
+`0 0 W H` directly, with each new dimension an integer from 96 to 5376 px.
+
+The registry groups presets by use.
+- Presentations: `ppt169`, `ppt43`, `ppt1610`
+- Social posts & verticals: `ig_portrait`, `xiaohongshu`, `moments`, `story`, `pinterest`
+- Covers, link cards & headers: `wechat`, `og_card`, `fb_cover`, `banner`, `youtube_banner`, `social_header`, `linkedin_banner`
+- Print, cards & e-commerce: `a4`, `a4_landscape`, `letter`, `letter_landscape`, `invitation`, `business_card`, `ecommerce_detail`
+- Displays & signage: `cinema219`, `ultrawide`, `rollup`
+
+Keep Facebook cover text within `x=133..687` for mobile. Frame a short YouTube
+channel title inside the central 1546×423 area. `linkedin_banner` fits personal
+profiles. `ecommerce_detail` is a 1:2 product detail module or mobile promo strip.
+
+Print presets supply proportional SVG coordinates. PPTX export maps 96 px
+to one inch. Scale the output proportionally to the target paper, card or
+standee at print time. For example, `business_card` targets a US 3.5×2 in
+card (7:4), and `rollup` targets a 2:5 standee.
 
 Examples:
 
