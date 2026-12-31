@@ -29,9 +29,6 @@ TLS fingerprint handling:
 
     Install for WeChat / Chinese-portal coverage:
         pip install curl_cffi
-
-    If curl_cffi is unavailable on your platform, the Node.js counterpart
-    (scripts/source_to_md/web_to_md.cjs) remains available as a fallback.
 """
 
 from __future__ import annotations
@@ -76,6 +73,11 @@ from _conversion_profile import (  # noqa: E402
     record_source_url,
     write_conversion_profile_best_effort,
 )
+from _image_validation import (  # noqa: E402
+    detect_image_format,
+    read_bounded_response,
+    sanitize_url_for_log,
+)
 
 configure_utf8_stdio()
 
@@ -115,7 +117,14 @@ except ImportError:
 
 def _validate_public_url(url: str) -> tuple[str, list]:
     """Apply the web converter's explicit intranet opt-in to URL checks."""
-    return public_http.validate_url(url, allow_private_hosts=CONFIG["allow_private_hosts"])
+    try:
+        return public_http.validate_url(url, allow_private_hosts=CONFIG["allow_private_hosts"])
+    except _UnsafeUrlError as exc:
+        if not CONFIG["allow_private_hosts"] and "non-public URL target" in str(exc):
+            raise _UnsafeUrlError(
+                f"{exc} Pass --allow-private-hosts only for explicitly trusted hosts."
+            ) from exc
+        raise
 
 
 def _curl_http_get(url: str, *, headers: dict | None, timeout: float | None,
@@ -427,6 +436,11 @@ def build_image_filename(abs_url: str, seq: int, content_type: str | None = None
             "image/png": ".png",
             "image/gif": ".gif",
             "image/webp": ".webp",
+            "image/svg+xml": ".svg",
+            "image/bmp": ".bmp",
+            "image/tiff": ".tif",
+            "image/x-icon": ".ico",
+            "image/avif": ".avif",
         }
         ext = ext_map.get(ctype, "")
     if not ext:
@@ -555,20 +569,35 @@ def download_and_rewrite_images(
                     headers={"User-Agent": CONFIG["user_agent"]},
                     timeout=timeout if timeout is not None else CONFIG["timeout"],
                     verify=not CONFIG["insecure"],
+                    stream=True,
                 )
-                resp.raise_for_status()
-                filename = build_image_filename(
-                    abs_url, idx, resp.headers.get("Content-Type"))
+                try:
+                    resp.raise_for_status()
+                except Exception:
+                    close = getattr(resp, "close", None)
+                    if callable(close):
+                        close()
+                    raise
+                raw_content_type = resp.headers.get("Content-Type", "")
+                body = read_bounded_response(resp)
+                detected_ext, asset_kind, invalid_payload = detect_image_format(body, raw_content_type)
+                if invalid_payload or not detected_ext:
+                    print(f"   [WARN] Skip image {sanitize_url_for_log(abs_url)}: {invalid_payload}")
+                    continue
+                filename = build_image_filename(abs_url, idx, raw_content_type)
 
-                # Check if image is webp and convert to png
+                # Align extension with verified payload bytes (e.g. SVG at an extensionless URL).
                 stem, ext = os.path.splitext(filename)
-                content_type = resp.headers.get("Content-Type", "").lower()
-                is_webp = ext.lower() == ".webp" or "webp" in content_type
+                if ext.lower() != detected_ext and not (ext.lower() == ".jpeg" and detected_ext == ".jpg"):
+                    filename = f"{stem}{detected_ext}"
+                    ext = detected_ext
+                content_type = raw_content_type.lower()
+                is_webp = detected_ext == ".webp"
 
                 if is_webp and PILLOW_AVAILABLE:
                     # Convert webp to png (optimized)
                     try:
-                        img_data = io.BytesIO(resp.content)
+                        img_data = io.BytesIO(body)
                         with Image.open(img_data) as source:
                             pil_image = ImageOps.exif_transpose(source)
 
@@ -601,7 +630,7 @@ def download_and_rewrite_images(
                             filename = os.path.basename(local_path)
                             counter += 1
                         with open(local_path, "wb") as f:
-                            f.write(resp.content)
+                            f.write(body)
                 else:
                     local_path = os.path.join(image_dir, filename)
 
@@ -615,14 +644,14 @@ def download_and_rewrite_images(
                         counter += 1
 
                     with open(local_path, "wb") as f:
-                        f.write(resp.content)
+                        f.write(body)
                 downloaded[abs_url] = filename
                 saved_name = filename
                 manifest_by_filename[saved_name] = {
                     "index": len(manifest_by_filename) + 1,
                     "filename": saved_name,
                     "original_filename": converted_from or saved_name,
-                    "asset_kind": "bitmap",
+                    "asset_kind": asset_kind or "bitmap",
                     "svg_renderable": True,
                     "pptx_native_supported": True,
                     "source_kind": "web_image",
@@ -635,7 +664,7 @@ def download_and_rewrite_images(
             except _UnsafeUrlError:
                 raise
             except Exception as e:
-                print(f"   [WARN] Skip image {abs_url}: {e}")
+                print(f"   [WARN] Skip image {sanitize_url_for_log(abs_url)}: {e}")
                 continue
 
         # Markdown links are URL paths; os.path.join would emit "\" on Windows.
@@ -1217,6 +1246,27 @@ def _convert_remote_document(
     download_images: bool = True,
 ) -> tuple[bool, str, str | None, str | None]:
     """Save a downloaded document beside its Markdown and run its own converter."""
+    try:
+        import preflight
+
+        dep_report = preflight.check_environment(
+            profile=None,
+            sources=(f"remote{suffix}",),
+        )
+        if not dep_report.ok:
+            missing = ", ".join(
+                f"{item.package}{item.required_version or ''}"
+                for item in (*dep_report.missing, *dep_report.incompatible)
+            )
+            return (
+                False,
+                url,
+                f"Missing required dependency for remote {suffix} document: {missing}. "
+                f"Install with: {dep_report.install_command}",
+                None,
+            )
+    except ImportError:
+        pass
     stem = os.path.splitext(os.path.basename(urlparse(url).path))[0]
     output_path = output_file or os.path.join(
         CONFIG["output_dir"], f"{derive_base_name(stem, url)}.md",
@@ -1260,6 +1310,41 @@ def _meta_refresh_target(soup: BeautifulSoup, base_url: str) -> str | None:
 _AUTO_NAMED_OUTPUTS: set[Path] = set()
 
 
+def _detect_access_block_page(page_url: str, soup: BeautifulSoup) -> str | None:
+    """Detect short WeChat anti-bot/verification challenge pages so they fail closed."""
+    parsed = urlparse(page_url)
+    hostname = (parsed.hostname or "").lower()
+    if not (hostname == "weixin.qq.com" or hostname.endswith(".weixin.qq.com")):
+        return None
+    path = parsed.path.lower()
+    if "wappoc_appmsgcaptcha" in path or path == "/mp/verify" or path.startswith("/mp/verify/"):
+        return (
+            "WeChat verification/anti-bot page returned instead of article content; "
+            "wait a few minutes and retry"
+        )
+    js_content = soup.find(id="js_content")
+    if js_content is not None:
+        js_compact = re.sub(r"\s+", "", js_content.get_text(" "))
+        if len(js_compact) >= 40:
+            return None
+    visible = _page_visible_text(BeautifulSoup(str(soup), "html.parser"))
+    compact = re.sub(r"\s+", "", visible)
+    if len(compact) > 400:
+        return None
+    has_env_block = "环境异常" in compact and any(
+        cue in compact for cue in ("验证", "继续访问", "去验证", "安全")
+    )
+    has_rate_block = any(
+        cue in compact for cue in ("访问过于频繁", "操作频繁，请稍后再试", "操作过于频繁")
+    )
+    if has_env_block or has_rate_block:
+        return (
+            "WeChat verification/anti-bot page returned instead of article content; "
+            "wait a few minutes and retry"
+        )
+    return None
+
+
 def process_url(
     url: str,
     output_file: str | None = None,
@@ -1293,6 +1378,9 @@ def process_url(
                 raise ValueError("Image selection requires an HTML page")
             return _save_plain_text_document(url, html, output_file)
         soup = BeautifulSoup(html, 'html.parser')
+        blocked_reason = _detect_access_block_page(page_url, soup)
+        if blocked_reason:
+            raise RuntimeError(blocked_reason)
         base = soup.find('base', href=True)
         base_url = urljoin(page_url, base['href']) if base else page_url
         refresh_url = _meta_refresh_target(soup, base_url)

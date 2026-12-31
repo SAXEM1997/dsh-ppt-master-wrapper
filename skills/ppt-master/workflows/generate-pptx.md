@@ -103,7 +103,7 @@ Read ${SKILL_DIR}/references/image-renderings/_index.md
 
 ⛔ **GATE — full single-source `design_spec.md` (locked + `(Reference)`) → optional refine → deterministic `compile-lock`**
 
-Apply [`plan-core.md`](../references/plan-core.md) (full 10-dimension thinking with mutable `(Reference)` semantics) and [`visual-intent.md`](../references/visual-intent.md) §§1–2 to retained Stage 1–2 decisions, letting key scenes drive Step 5 even with no source images. Favor supplied or verified web photos for named subjects when image sources are unrestricted, and consider one illustration sheet for recurring figures.
+Apply [`plan-core.md`](../references/plan-core.md) (full 10-dimension thinking with mutable `(Reference)` semantics) and [`visual-intent.md`](../references/visual-intent.md) §§1–2 to retained Stage 1–2 decisions, letting key scenes drive Step 5 even with no source images. Favor supplied or verified web photos for named subjects when image sources are unrestricted; prepare reusable exposed canvas grounds and a spot-illustration sheet per [`plan-core.md`](../references/plan-core.md) §§5–5.1 unless a concrete subject, fidelity or no-image reason rules them out.
 
 1. Read `${SKILL_DIR}/templates/design_spec_reference.md` (plus [`strategist-image.md`](../references/strategist-image.md) for upfront `ai`/`web`/`slice`/`script` rows or custom `image_strategy` prose) and write the complete 10-section `design_spec.md` once per [`strategist.md`](../references/strategist.md) §§1–2 (never reopen `result.json` and **never hand-write `spec_lock.md`**):
    - Always write `§I Project Information` (`Outline Mode: unrestricted | planned`, `Page Count`, `Primary Language`, deliverables, explicit `Image Usage` whenever restricted, `AI Image Acquisition Path` — `none` only when `Image Usage` excludes `ai` and is not `unrestricted`, and 1–3 concise `Required Coverage` obligations), `§II Canvas Specification`, `§VIII Image Resource List` (even when empty), and `## Forbidden` (verbatim `(user)` bans).
@@ -170,7 +170,7 @@ Read confirmed or selected modes/<id>.md and visual-styles/<id>.md
 - **Context & lock discipline**: honor both `design_spec.md` and `spec_lock.md` per [`executor-base.md`](../references/executor-base.md) §2, including §V in either outline mode. On fresh or compacted context reload both once (`failure-recovery.md`). Re-read `spec_lock.md` once silently after P05, P10, P15, … when more pages follow.
   - **`Outline Mode: unrestricted`**: use `## IX. Content Outline (Reference)` (when present) as a mutable starting blueprint and author contiguous `01..N` slides directly from `sources/`, `Required Coverage`, and `spec_lock.md`, freely adapting slide splits, pacing, carriers, and every `(Reference)` visual/layout dimension (`svg_to_pptx.py` auto-derives PowerPoint theme colors and fonts for unlocked dimensions).
   - **`Outline Mode: planned`**: preserve `§IX` exact ordered roster and `(binding)` directives; trust latest `analysis/image_analysis.csv`.
-- **Live Preview (when requested or interactive browser review is active)**: start `python3 ${SKILL_DIR}/scripts/svg_editor/server.py <project_path> --live --daemon` without waiting (skip on headless/non-interactive runs unless `live-preview` was requested).
+- **Live Preview (default before P01)**: start `python3 "${SKILL_DIR}/scripts/svg_editor/server.py" "<project_path>" --live --daemon` before P01 without waiting and report its actual URL per [`live-preview`](./stages/live-preview.md) and [`failure-recovery.md`](./governance/failure-recovery.md) §1.
 - **Authoring & Early Sanity Gate**:
   - **Flat routes** — Hand-write native SVG serially in `svg_output/` per [`executor-base.md`](../references/executor-base.md) §1.1. Revisit each §IX `Composition` against its evidence and choose native objects per §1.3. Use `svg_slide.py` only under the optional helper guidance.
   - **Early gate (`≥7` slides, after P05 before P06)** — Author P01–P05, expand pending declarations per `executor-base.md` §3 and run
@@ -202,7 +202,7 @@ Read confirmed or selected modes/<id>.md and visual-styles/<id>.md
      ```bash
      python3 "${SKILL_DIR}/scripts/svg_to_pptx.py" "<project_path>" --publish-draft [--also-pdf]
      ```
-     (`--also-pdf` only when PDF was explicitly requested **and** `preview_status: passed`; if LibreOffice is unavailable, report that PDF delivery is blocked without running `--also-pdf`). Disclose material warnings and report the published path(s). If §I Narration Audio is enabled, proceed to [`generate-audio`](stages/generate-audio.md).
+     (`--also-pdf` only when PDF was explicitly requested **and** `preview_status: passed`; if LibreOffice is unavailable, report that PDF delivery is blocked without running `--also-pdf`). Disclose material warnings, report the published path(s), and include a one-line summary of used vs omitted default capabilities per [`plan-core.md`](../references/plan-core.md) §5 stating the concrete subject, fidelity, or environment reason for each omitted item (honest subject-fit omissions are expected). If §I Narration Audio is enabled, proceed to [`generate-audio`](stages/generate-audio.md).
 
 ### Revision Round (Delivered Project)
 

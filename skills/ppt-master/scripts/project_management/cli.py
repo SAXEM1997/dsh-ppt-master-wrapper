@@ -327,11 +327,29 @@ def is_within_path(path: Path, parent: Path) -> bool:
         return False
 
 
+def _is_conversion_profile_sidecar(path_str: str) -> bool:
+    return path_str.lower().endswith(".conversion_profile.json")
+
+
 def _has_usable_import(summary: dict[str, list[str]]) -> bool:
     """Return whether import-sources produced at least one usable source artifact."""
-    return any(
-        summary.get(key)
-        for key in ("archived", "markdown", "assets", "images", "analysis")
+    failed_conversions = set(summary.get("conversion_failures") or ())
+    usable_archived = [
+        item for item in (summary.get("archived") or ())
+        if item not in failed_conversions and not _is_conversion_profile_sidecar(item)
+    ]
+    failed_analysis = set(summary.get("failed_analysis") or ())
+    usable_analysis = [
+        item for item in (summary.get("analysis") or ())
+        if item not in failed_analysis
+    ]
+    return bool(
+        usable_archived
+        or usable_analysis
+        or any(
+            summary.get(key)
+            for key in ("markdown", "assets", "images")
+        )
     )
 
 
@@ -419,6 +437,22 @@ class ProjectManager:
             )
         if project_path.exists():
             raise FileExistsError(f"Project directory already exists: {project_path}")
+
+        from preflight import EnvironmentPreflightError, check_environment
+
+        env_report = check_environment(
+            profile="quick" if quick_generate else "guided",
+        )
+        if not env_report.ok:
+            raise EnvironmentPreflightError(env_report)
+        for warning in env_report.warnings:
+            print(f"[WARN] {warning}", file=sys.stderr)
+        for advisory in env_report.advisory:
+            detail = f" ({advisory.note})" if advisory.note else ""
+            print(
+                f"[WARN] Optional capability unavailable: {advisory.package}: {advisory.reason}{detail}",
+                file=sys.stderr,
+            )
 
         project_dirs = (
             ("svg_output",)
@@ -552,6 +586,8 @@ class ProjectManager:
 
         if result.stdout.strip():
             print(result.stdout.strip())
+        if result.stderr.strip():
+            print(result.stderr.strip(), file=sys.stderr)
 
     def _import_pdf(self, pdf_path: Path, markdown_path: Path) -> None:
         route = build_conversion_command(
@@ -985,6 +1021,8 @@ class ProjectManager:
             "analysis": [],
             "notes": [],
             "skipped": [],
+            "conversion_failures": [],
+            "failed_analysis": [],
         }
         moved_web_sources: dict[Path, Path] = {}
 
@@ -1056,6 +1094,7 @@ class ProjectManager:
                 except Exception as exc:  # pragma: no cover - summary path
                     archived = self._archive_url_record(sources_dir, item)
                     summary["url_records"].append(str(archived))
+                    summary["conversion_failures"].append(item)
                     summary["skipped"].append(f"{item}: {exc}")
                     continue
 
@@ -1063,6 +1102,7 @@ class ProjectManager:
                     markdown_path.unlink(missing_ok=True)
                     archived = self._archive_url_record(sources_dir, item)
                     summary["url_records"].append(str(archived))
+                    summary["conversion_failures"].append(item)
                     summary["skipped"].append(f"{item}: URL conversion produced no usable Markdown")
                     continue
 
@@ -1276,8 +1316,10 @@ class ProjectManager:
                     summary["markdown"].append(str(markdown_path))
                     record_companion(markdown_path)
                 except Exception as exc:  # pragma: no cover - summary path
+                    summary["conversion_failures"].append(str(archived_path))
                     summary["skipped"].append(f"{item}: PDF conversion failed ({exc})")
             elif suffix in PRESENTATION_SUFFIXES:
+                intake_str: str | None = None
                 try:
                     intake_dir = self._import_pptx_intake(archived_path, project_dir)
                     intake_str = str(intake_dir)
@@ -1302,7 +1344,12 @@ class ProjectManager:
                     self._import_presentation(archived_path, markdown_path)
                     summary["markdown"].append(str(markdown_path))
                     record_companion(markdown_path)
+                    if intake_str and intake_str in summary["failed_analysis"]:
+                        summary["failed_analysis"].remove(intake_str)
                 except Exception as exc:  # pragma: no cover - summary path
+                    summary["conversion_failures"].append(str(archived_path))
+                    if intake_str and intake_str not in summary["failed_analysis"]:
+                        summary["failed_analysis"].append(intake_str)
                     summary["skipped"].append(f"{item}: presentation conversion failed ({exc})")
             elif suffix in EXCEL_SUFFIXES:
                 if has_explicit_markdown:
@@ -1323,6 +1370,7 @@ class ProjectManager:
                     summary["markdown"].append(str(markdown_path))
                     record_companion(markdown_path)
                 except Exception as exc:  # pragma: no cover - summary path
+                    summary["conversion_failures"].append(str(archived_path))
                     summary["skipped"].append(f"{item}: Excel conversion failed ({exc})")
             elif suffix in LEGACY_EXCEL_SUFFIXES:
                 summary["notes"].append(
@@ -1352,6 +1400,7 @@ class ProjectManager:
                     summary["markdown"].append(str(markdown_path))
                     record_companion(markdown_path)
                 except Exception as exc:  # pragma: no cover - summary path
+                    summary["conversion_failures"].append(str(archived_path))
                     summary["skipped"].append(f"{item}: document conversion failed ({exc})")
             elif suffix == ".txt":
                 markdown_path = self._normalize_text_source(archived_path, sources_dir)
@@ -1580,12 +1629,18 @@ def main(argv: list[str] | None = None) -> int:
 
     try:
         if args.command == "init":
-            project_path = manager.init_project(
-                args.project_name,
-                args.format,
-                base_dir=args.dir,
-                quick_generate=args.quick_generate,
-            )
+            from preflight import EnvironmentPreflightError
+
+            try:
+                project_path = manager.init_project(
+                    args.project_name,
+                    args.format,
+                    base_dir=args.dir,
+                    quick_generate=args.quick_generate,
+                )
+            except EnvironmentPreflightError as exc:
+                print(str(exc), file=sys.stderr)
+                return 1
             print(f"[OK] Project initialized: {project_path}")
             print("Next:")
             if args.quick_generate:
@@ -1637,6 +1692,12 @@ def main(argv: list[str] | None = None) -> int:
             import_complete = _has_usable_import(summary)
             if import_complete:
                 print(f"[OK] Imported sources into: {args.project_path}")
+                if summary.get("conversion_failures"):
+                    print(
+                        f"[WARN] {len(summary['conversion_failures'])} source conversion(s) failed; "
+                        "check Skipped below before continuing.",
+                        file=sys.stderr,
+                    )
             else:
                 print(
                     f"[ERROR] No usable sources imported into: {args.project_path}",
