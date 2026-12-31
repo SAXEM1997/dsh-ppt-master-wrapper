@@ -2,8 +2,11 @@
 # PPT Master Dependencies / PPT Master 依赖
 # =============================================
 #
-# Most tools use only the Python standard library. Below are optional dependencies.
-# 大部分工具仅使用 Python 标准库，以下为可选依赖。
+# Core production dependencies (python-pptx, XlsxWriter, skia-pathops, uharfbuzz,
+# Pillow, numpy) are verified by scripts/preflight.py before generation starts;
+# document converters, PyMuPDF (AGPL-3.0), and backend SDKs are checked per task.
+# 核心生成依赖（python-pptx、XlsxWriter、skia-pathops、uharfbuzz、Pillow、numpy）
+# 在启动流程前由 scripts/preflight.py 校验；文档转换器、PyMuPDF（AGPL-3.0）及后端 SDK 按任务按需校验。
 #
 # Install / 安装方式：
 #   pip install -r requirements.txt
@@ -36,10 +39,11 @@ edge-tts>=7.2.8
 # Converts PDF to Markdown with text, image, and table extraction.
 # 用于将 PDF 文件转换为 Markdown 格式，支持文本、图片、表格提取
 # License notice: PyMuPDF is AGPL-3.0 (commercial license available from Artifex).
-# Skip this line if you use neither pdf_to_md.py nor pptx_delivery_check.py --pdf.
+# Skip this line if you do not need pdf_to_md.py, pptx_delivery_check.py --pdf,
+# or fallback PDF preview rendering when pdftoppm is absent.
 # Review the AGPL terms before redistributing a bundle that includes it.
 # 许可证说明：PyMuPDF 采用 AGPL-3.0（Artifex 另提供商业许可）。
-# 不转换 PDF 源且不使用交付检查的 --pdf 时可跳过此行。再分发前请核对 AGPL 条款。
+# 不使用 pdf_to_md.py、交付检查 --pdf 及缺少 pdftoppm 时的 PDF 预览回退渲染时可跳过此行。再分发前请核对 AGPL 条款。
 PyMuPDF>=1.23.0
 
 # ─────────────────────────────────────────────────────────────
@@ -91,9 +95,8 @@ beautifulsoup4>=4.12.0
 # Optional — TLS fingerprint impersonation for sites that block Python's
 # default TLS fingerprint (e.g., WeChat mp.weixin.qq.com). If installed,
 # web_to_md.py uses it automatically; otherwise falls back to requests.
-# Install this to avoid needing Node.js for WeChat / portal pages.
 # 可选 —— 用于绕过 TLS 指纹屏蔽（例如微信公众号等）。装了之后 web_to_md.py
-# 会自动启用；不装则回退到 requests。装了它就不必再装 Node.js。
+# 会自动启用；不装则回退到 requests。
 curl_cffi>=0.7.0
 
 # ─────────────────────────────────────────────────────────────

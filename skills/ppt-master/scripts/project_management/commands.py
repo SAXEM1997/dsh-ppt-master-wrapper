@@ -18,6 +18,8 @@ Dependencies:
 from __future__ import annotations
 
 import shlex
+import subprocess
+import sys
 from pathlib import Path
 
 from project_utils import _DESIGN_SPEC_NAMES
@@ -40,6 +42,8 @@ _COMMANDS = {
         (("image_search.py", "--promote-batch", "-", *_QUERIES), "reviewed candidate, filename, purpose, slide"),
     ),
     "author": (
+        (("svg_editor/server.py", "{project}", "--live", "--daemon"),
+         "local interactive Live Preview before P01 (R34)"),
         (("data_visual_svg.py", *_PREFLIGHT), f"describe TYPE, render for one, {_FRAGMENTS}"),
         (("diagram_fragment_svg.py", *_PREFLIGHT), f"describe KIND, render for one, {_FRAGMENTS}"),
         (("svg_components.py", "expand", "{project}"), "project-local fragments only, describe for syntax"),
@@ -61,9 +65,22 @@ _COMMANDS = {
 COMMAND_STAGES = ("all", *_COMMANDS, "verify")
 
 
+def active_python_command() -> str:
+    """Return the active Python executable path without dereferencing venv symlinks."""
+    return sys.executable or "python3"
+
+
+def format_cli_command(argv: list[str] | tuple[str, ...], *, platform: str | None = None) -> str:
+    """Quote a runnable CLI command for the host shell (POSIX shlex, Windows list2cmdline)."""
+    target_platform = platform if platform is not None else sys.platform
+    if target_platform.startswith("win") or target_platform == "nt":
+        return subprocess.list2cmdline(list(argv))
+    return shlex.join(argv)
+
+
 def script_command(script: str, *args: str) -> str:
-    """Quote a runnable command for a bundled script."""
-    return shlex.join(["python3", (SCRIPTS_DIR / script).as_posix(), *args])
+    """Quote a runnable command for a bundled script using the active interpreter."""
+    return format_cli_command([active_python_command(), (SCRIPTS_DIR / script).as_posix(), *args])
 
 
 def next_commands_hint(project: str, stage: str = "all") -> str:

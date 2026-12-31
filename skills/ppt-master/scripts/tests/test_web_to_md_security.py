@@ -11,6 +11,7 @@ Dependencies:
 """
 
 import io
+import json
 import socket
 import ssl
 import sys
@@ -482,3 +483,298 @@ class PreparedUrlEdgeTests(unittest.TestCase):
         soup = web_to_md.BeautifulSoup('<img src="https://8.8.8.8/a b.png">', "html.parser")
         with self.assertRaises(web_to_md._UnsafeUrlError):
             web_to_md.resolve_content_image_url(soup.img, "https://8.8.8.8/")
+
+
+class IntakeHardeningTests(unittest.TestCase):
+    def test_fake_ip_hint_lives_in_web_to_md_not_generic_public_http(self) -> None:
+        import public_http
+
+        with patch.object(public_http.socket, 'getaddrinfo', return_value=_dns_answer('198.18.0.23')):
+            with self.assertRaises(public_http.UnsafeUrlError) as generic_ctx:
+                public_http.validate_url('https://mp.weixin.qq.com/s/test')
+            with self.assertRaises(web_to_md._UnsafeUrlError) as web_ctx:
+                web_to_md._validate_public_url('https://mp.weixin.qq.com/s/test')
+        self.assertIn('non-public', str(generic_ctx.exception))
+        self.assertNotIn('--allow-private-hosts', str(generic_ctx.exception))
+        self.assertIn('--allow-private-hosts', str(web_ctx.exception))
+
+    def test_wechat_verification_page_strict_host_and_empty_js_content(self) -> None:
+        for html_body, url, should_block in (
+            (
+                '<html><head><title>验证</title></head><body>'
+                '<p>当前环境异常，完成验证后即可继续访问</p></body></html>',
+                'https://mp.weixin.qq.com/s/abc123',
+                True,
+            ),
+            (
+                '<html><head><title>验证</title></head><body>'
+                '<div id="js_content"></div><p>当前环境异常，完成验证后即可继续访问</p></body></html>',
+                'https://mp.weixin.qq.com/s/emptyjs',
+                True,
+            ),
+            (
+                '<html><head><title>Guide</title></head><body>'
+                '<article><p>Verify guide documentation.</p></article></body></html>',
+                'https://docs.example.org/mp/verify-guide',
+                False,
+            ),
+            (
+                '<html><head><title>Short</title></head><body>'
+                '<p>当前环境异常，完成验证后即可继续访问</p></body></html>',
+                'https://evil-weixin.qq.com.example/post',
+                False,
+            ),
+        ):
+            with self.subTest(url=url), tempfile.TemporaryDirectory() as tmp:
+                response = SimpleNamespace(
+                    url=url,
+                    content=html_body.encode('utf-8'),
+                    headers={'Content-Type': 'text/html; charset=utf-8'},
+                    encoding='utf-8',
+                    apparent_encoding='utf-8',
+                )
+                out = Path(tmp) / 'article.md'
+                with patch.object(web_to_md, 'fetch_response', return_value=response), \
+                        redirect_stdout(io.StringIO()):
+                    ok, _, err, saved = web_to_md.process_url(response.url, str(out), download_images=False)
+                if should_block:
+                    self.assertFalse(ok)
+                    self.assertIsNone(saved)
+                    self.assertIn('WeChat verification', err or '')
+                    self.assertFalse(out.exists())
+                else:
+                    self.assertTrue(ok, err)
+                    self.assertEqual(saved, str(out))
+
+    def test_real_wechat_article_discussing_verification_still_succeeds(self) -> None:
+        article_html = (
+            '<html><head><title>风控解析</title></head><body>'
+            '<div id="js_content"><p>本文讨论微信环境异常与完成验证机制。'
+            + '正文内容示例。' * 40 + '</p></div></body></html>'
+        )
+        response = SimpleNamespace(
+            url='https://mp.weixin.qq.com/s/real123',
+            content=article_html.encode('utf-8'),
+            headers={'Content-Type': 'text/html; charset=utf-8'},
+            encoding='utf-8',
+            apparent_encoding='utf-8',
+        )
+        with tempfile.TemporaryDirectory() as tmp, \
+                patch.object(web_to_md, 'fetch_response', return_value=response), \
+                redirect_stdout(io.StringIO()):
+            out = Path(tmp) / 'article.md'
+            ok, _, err, saved = web_to_md.process_url(response.url, str(out), download_images=False)
+            self.assertTrue(ok, err)
+            self.assertEqual(saved, str(out))
+            self.assertIn('风控解析', out.read_text(encoding='utf-8'))
+
+    def test_web_image_download_rejects_disguised_non_images_and_accepts_real_svg(self) -> None:
+        from _image_validation import MAX_IMAGE_BYTES
+
+        bad_payloads = [
+            ('bom_html', b'\xef\xbb\xbf<!DOCTYPE html><html><body>Denied</body></html>', 'image/png'),
+            ('comment_html', b'<!-- notice --><html><body>Blocked</body></html>', 'image/jpeg'),
+            ('pdf_magic', b'%PDF-1.7\n%binary', 'application/pdf'),
+            ('json_octet', b'{"error": "forbidden"}', 'application/octet-stream'),
+        ]
+        for label, payload, ctype in bad_payloads:
+            with self.subTest(label=label), tempfile.TemporaryDirectory() as tmp:
+                resp = SimpleNamespace(
+                    content=payload, headers={'Content-Type': ctype}, raise_for_status=lambda: None,
+                )
+                soup = web_to_md.BeautifulSoup('<p><img src="https://8.8.8.8/pic"></p>', 'html.parser')
+                with patch.object(web_to_md, '_http_get', return_value=resp), redirect_stdout(io.StringIO()):
+                    saved = web_to_md.download_and_rewrite_images(soup, 'https://8.8.8.8/', tmp, 'files')
+                self.assertEqual(saved, 0)
+                self.assertEqual(list(Path(tmp).iterdir()), [])
+
+        # Oversized Content-Length is rejected before saving.
+        with tempfile.TemporaryDirectory() as tmp:
+            closed = []
+            huge = SimpleNamespace(
+                content=b'\x89PNG\r\n\x1a\n',
+                headers={'Content-Type': 'image/png', 'Content-Length': str(MAX_IMAGE_BYTES + 1)},
+                raise_for_status=lambda: None,
+                close=lambda: closed.append(True),
+            )
+            soup = web_to_md.BeautifulSoup('<p><img src="https://8.8.8.8/huge.png"></p>', 'html.parser')
+            with patch.object(web_to_md, '_http_get', return_value=huge), redirect_stdout(io.StringIO()):
+                saved = web_to_md.download_and_rewrite_images(soup, 'https://8.8.8.8/', tmp, 'files')
+            self.assertEqual(saved, 0)
+            self.assertEqual(closed, [True])
+
+        # Chunked streaming overflow without Content-Length stops reading and closes response.
+        from _image_validation import read_bounded_response
+
+        stream_closed = []
+        streamed = SimpleNamespace(
+            headers={'Content-Type': 'image/png'},
+            iter_content=lambda chunk_size=65536: iter([b'a' * 16, b'b' * 16, b'c' * 16]),
+            close=lambda: stream_closed.append(True),
+        )
+        with self.assertRaisesRegex(ValueError, 'byte limit'):
+            read_bounded_response(streamed, max_bytes=20)
+        self.assertEqual(stream_closed, [True])
+
+        # Oversized leading comment followed by <!ENTITY must still be rejected.
+        from _image_validation import detect_image_format
+
+        padded_entity_svg = (
+            b"<?xml version='1.0'?>"
+            + b"<!-- " + b"x" * 5000 + b" -->"
+            + b"<!DOCTYPE svg [<!ENTITY x 'a'>]><svg xmlns='http://www.w3.org/2000/svg'/>"
+        )
+        ext, kind, reason = detect_image_format(padded_entity_svg, "image/svg+xml")
+        self.assertIsNone(ext)
+        self.assertIsNone(kind)
+        self.assertIsNotNone(reason)
+
+        # Valid SVG at extensionless URL (including text/xml) saves as .svg with asset_kind=vector.
+        svg_bytes = b'<?xml version="1.0"?><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10"/>'
+        for ctype in ('image/svg+xml', 'text/xml'):
+            with self.subTest(svg_ctype=ctype), tempfile.TemporaryDirectory() as tmp:
+                resp = SimpleNamespace(
+                    content=svg_bytes, headers={'Content-Type': ctype}, raise_for_status=lambda: None,
+                )
+                soup = web_to_md.BeautifulSoup('<p><img src="https://8.8.8.8/logo"></p>', 'html.parser')
+                with patch.object(web_to_md, '_http_get', return_value=resp), redirect_stdout(io.StringIO()):
+                    saved = web_to_md.download_and_rewrite_images(soup, 'https://8.8.8.8/', tmp, 'files')
+                self.assertEqual(saved, 1)
+                self.assertTrue((Path(tmp) / 'logo.svg').is_file())
+                manifest = json.loads((Path(tmp) / 'image_manifest.json').read_text(encoding='utf-8'))
+                self.assertEqual(manifest[0]['asset_kind'], 'vector')
+
+    def test_doc_to_md_html_guards_traversal_network_errors_and_lazy_fallback(self) -> None:
+        import doc_to_md
+        import public_http
+
+        png_bytes = b'\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR'
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            secret = root / 'secret.png'
+            secret.write_bytes(png_bytes)
+            article_dir = root / 'article'
+            article_dir.mkdir()
+            allowed = article_dir / 'ok.png'
+            allowed.write_bytes(png_bytes)
+            media_dir = article_dir / 'out_files'
+            media_dir.mkdir()
+
+            with redirect_stderr(io.StringIO()) as err:
+                self.assertIsNone(doc_to_md._copy_local_image('../secret.png', article_dir, media_dir, 1))
+                self.assertIsNone(doc_to_md._copy_local_image(secret.as_uri(), article_dir, media_dir, 2))
+                self.assertIn('Refusing local HTML image outside source directory', err.getvalue())
+            copied = doc_to_md._copy_local_image('ok.png', article_dir, media_dir, 3)
+            self.assertEqual(copied, 'image_003.png')
+
+            with redirect_stderr(io.StringIO()) as err:
+                self.assertIsNone(
+                    doc_to_md._download_remote_image('http://169.254.169.254/latest/meta-data/', media_dir, 4)
+                )
+                self.assertIn('Refusing remote HTML image', err.getvalue())
+
+            # Network errors must log a sanitized warning instead of failing silently.
+            with patch.object(public_http, 'get', side_effect=TimeoutError('timed out')), \
+                    redirect_stderr(io.StringIO()) as err:
+                self.assertIsNone(
+                    doc_to_md._download_remote_image('https://user:pw@8.8.8.8/img.png?token=abc', media_dir, 5)
+                )
+            self.assertIn('timed out', err.getvalue())
+            self.assertNotIn('pw', err.getvalue())
+            self.assertNotIn('token=abc', err.getvalue())
+
+            # Generic HTML image manifest marks saved .svg assets as vector, not bitmap.
+            svg_media = article_dir / 'svg_files'
+            svg_media.mkdir()
+            (svg_media / 'image_001.svg').write_text(
+                '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10"/>',
+                encoding='utf-8',
+            )
+            doc_to_md._write_generic_image_manifest(
+                svg_media, 'svg_files', '![](svg_files/image_001.svg)\n', 'html_image',
+            )
+            svg_manifest = json.loads((svg_media / 'image_manifest.json').read_text(encoding='utf-8'))
+            self.assertEqual(svg_manifest[0]['asset_kind'], 'vector')
+
+            # Broken lazy attributes, fragment '#', and placeholder pixel.gif must fall back to working src.
+            base_uri = article_dir.as_uri() + '/'
+            for tag_html in (
+                '<p><img src="ok.png" data-original="missing.png"></p>',
+                '<p><img src="ok.png" data-src="#"></p>',
+                '<p><img src="ok.png" data-src="pixel.gif"></p>',
+                '<p><img src="data:image/gif;base64,R0lGODlhAQABAAAAACw=" data-src="ok.png"></p>',
+            ):
+                with self.subTest(tag_html=tag_html):
+                    sub_media = article_dir / 'sub_files'
+                    sub_media.mkdir(exist_ok=True)
+                    rewritten = doc_to_md._process_html_images(
+                        tag_html, article_dir, sub_media, 'sub_files', base_url=base_uri,
+                    )
+                    self.assertIn('sub_files/image_001.png', rewritten)
+
+    def test_source_to_md_inspect_images_forwards_real_stdout_and_writes_nothing(self) -> None:
+        import subprocess
+
+        fake_proc = subprocess.CompletedProcess(
+            args=['python3', 'web_to_md.py'],
+            returncode=0,
+            stdout='{"url":"https://example.invalid/story","title":"T","count":1,"images":[]}\n',
+            stderr='',
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            out_dir = Path(tmp) / 'never_created'
+            with patch.object(source_to_md.subprocess, 'run', return_value=fake_proc) as run_mock, \
+                    redirect_stdout(io.StringIO()) as out, redirect_stderr(io.StringIO()) as err:
+                rc = source_to_md.main([
+                    'https://example.invalid/story', '--inspect-images', '-o', str(out_dir / 'a.md'), '--json',
+                ])
+            self.assertEqual(rc, 0, err.getvalue())
+            self.assertEqual(json.loads(out.getvalue())['count'], 1)
+            self.assertEqual(err.getvalue(), '')
+            self.assertFalse(out_dir.exists())
+            self.assertNotIn('--emit-result', run_mock.call_args.args[0])
+
+            with redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()) as err:
+                rc_multi = source_to_md.main([
+                    'https://example.invalid/a', 'https://example.invalid/b', '--inspect-images',
+                ])
+            self.assertEqual(rc_multi, 2)
+            self.assertIn('single web URL', err.getvalue())
+
+    def test_dispatcher_always_routes_wechat_to_python_web_to_md(self) -> None:
+        from _dispatcher import build_conversion_command
+
+        route = build_conversion_command('https://mp.weixin.qq.com/s/test', None)
+        self.assertEqual(route.script_name, 'web_to_md.py')
+        self.assertTrue(route.command[1].endswith('web_to_md.py'))
+
+    def test_composition_recall_preview_distinguishes_missing_rasterizer_from_render_error(self) -> None:
+        import composition_recall
+        import svg_draft
+
+        rows = composition_recall.load_study('studio.regions.json')[:1]
+        with tempfile.TemporaryDirectory() as tmp:
+            with patch.object(svg_draft, '_render_png', side_effect=RuntimeError('rsvg-convert failed: bad SVG')):
+                with self.assertRaises(RuntimeError) as ctx:
+                    composition_recall._preview(Path(tmp) / 'err.png', rows, None)
+            self.assertIn('rendering failed', str(ctx.exception))
+            self.assertNotIn('rasterizer unavailable', str(ctx.exception))
+
+            with patch.object(
+                svg_draft, '_render_png',
+                side_effect=RuntimeError('Install rsvg-convert or cairosvg with Cairo to preview SVG fragments'),
+            ):
+                with self.assertRaises(RuntimeError) as ctx2:
+                    composition_recall._preview(Path(tmp) / 'missing.png', rows, None)
+                out, err = io.StringIO(), io.StringIO()
+                with redirect_stdout(out), redirect_stderr(err):
+                    rc = composition_recall.main([
+                        '--role', 'cover', '--tone', 'expressive', '--sample',
+                        '--seed', '1', '--preview', str(Path(tmp) / 'cli_missing.png'),
+                    ])
+            self.assertIn('rasterizer unavailable', str(ctx2.exception))
+            self.assertIn('.svg', str(ctx2.exception))
+            self.assertEqual(rc, 1)
+            self.assertIn('rasterizer unavailable', err.getvalue())
+            emitted = json.loads(out.getvalue())
+            self.assertEqual(len(emitted), 9)
