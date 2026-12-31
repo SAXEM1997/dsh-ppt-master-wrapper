@@ -15,10 +15,13 @@ from typing import Dict, List, Optional, Tuple
 
 from console_encoding import configure_utf8_stdio
 from project_management.spec_blocks import (
+    field_rows,
     is_reference_heading,
+    markdown_lines,
     outline_mode,
     page_count_bounds,
     project_information,
+    split_spec_blocks,
 )
 from slide_roster import discover_slide_svgs
 from svg_to_pptx.canvas_contract import (
@@ -47,11 +50,17 @@ except ImportError:
             'viewbox': '0 0 1024 768',
             'aspect_ratio': '4:3'
         },
-        'wechat': {
-            'name': 'WeChat Article Header',
-            'dimensions': '900×383',
-            'viewbox': '0 0 900 383',
-            'aspect_ratio': '2.35:1'
+        'ppt1610': {
+            'name': 'PPT 16:10',
+            'dimensions': '1280×800',
+            'viewbox': '0 0 1280 800',
+            'aspect_ratio': '16:10'
+        },
+        'ig_portrait': {
+            'name': 'Instagram Portrait 4:5',
+            'dimensions': '1080×1350',
+            'viewbox': '0 0 1080 1350',
+            'aspect_ratio': '4:5'
         },
         'xiaohongshu': {
             'name': 'Xiaohongshu (RED)',
@@ -71,27 +80,229 @@ except ImportError:
             'viewbox': '0 0 1080 1920',
             'aspect_ratio': '9:16'
         },
+        'pinterest': {
+            'name': 'Pinterest Pin / Poster 2:3',
+            'dimensions': '1000×1500',
+            'viewbox': '0 0 1000 1500',
+            'aspect_ratio': '2:3'
+        },
+        'wechat': {
+            'name': 'WeChat Article Header',
+            'dimensions': '900×383',
+            'viewbox': '0 0 900 383',
+            'aspect_ratio': '2.35:1'
+        },
+        'og_card': {
+            'name': 'Social Link Card (OG)',
+            'dimensions': '1200×630',
+            'viewbox': '0 0 1200 630',
+            'aspect_ratio': '1.91:1'
+        },
+        'fb_cover': {
+            'name': 'Facebook Cover',
+            'dimensions': '820×312',
+            'viewbox': '0 0 820 312',
+            'aspect_ratio': '2.63:1'
+        },
         'banner': {
             'name': 'Landscape Banner',
             'dimensions': '1920×1080',
             'viewbox': '0 0 1920 1080',
             'aspect_ratio': '16:9'
         },
+        'youtube_banner': {
+            'name': 'YouTube Channel Art',
+            'dimensions': '2560×1440',
+            'viewbox': '0 0 2560 1440',
+            'aspect_ratio': '16:9'
+        },
+        'social_header': {
+            'name': 'Social / Email Header 3:1',
+            'dimensions': '1500×500',
+            'viewbox': '0 0 1500 500',
+            'aspect_ratio': '3:1'
+        },
+        'linkedin_banner': {
+            'name': 'LinkedIn Banner 4:1',
+            'dimensions': '1584×396',
+            'viewbox': '0 0 1584 396',
+            'aspect_ratio': '4:1'
+        },
         'a4': {
             'name': 'A4 Print',
             'dimensions': '1240×1754',
             'viewbox': '0 0 1240 1754',
+            'aspect_ratio': '1:√2'
+        },
+        'a4_landscape': {
+            'name': 'A4 Landscape',
+            'dimensions': '1754×1240',
+            'viewbox': '0 0 1754 1240',
             'aspect_ratio': '√2:1'
+        },
+        'letter': {
+            'name': 'US Letter Portrait',
+            'dimensions': '1275×1650',
+            'viewbox': '0 0 1275 1650',
+            'aspect_ratio': '17:22'
+        },
+        'letter_landscape': {
+            'name': 'US Letter Landscape',
+            'dimensions': '1650×1275',
+            'viewbox': '0 0 1650 1275',
+            'aspect_ratio': '22:17'
+        },
+        'invitation': {
+            'name': 'Invitation / Card 5:7',
+            'dimensions': '1050×1470',
+            'viewbox': '0 0 1050 1470',
+            'aspect_ratio': '5:7'
+        },
+        'business_card': {
+            'name': 'Business Card',
+            'dimensions': '1050×600',
+            'viewbox': '0 0 1050 600',
+            'aspect_ratio': '7:4'
+        },
+        'ecommerce_detail': {
+            'name': 'E-Commerce Detail 1:2',
+            'dimensions': '750×1500',
+            'viewbox': '0 0 750 1500',
+            'aspect_ratio': '1:2'
+        },
+        'cinema219': {
+            'name': 'Cinema / Wide 21:9',
+            'dimensions': '1680×720',
+            'viewbox': '0 0 1680 720',
+            'aspect_ratio': '21:9'
+        },
+        'ultrawide': {
+            'name': 'Ultra-Wide LED 32:9',
+            'dimensions': '2560×720',
+            'viewbox': '0 0 2560 720',
+            'aspect_ratio': '32:9'
+        },
+        'rollup': {
+            'name': 'Roll-Up Standee / Infographic 2:5',
+            'dimensions': '800×2000',
+            'viewbox': '0 0 800 2000',
+            'aspect_ratio': '2:5'
         }
     }
 
 CANVAS_FORMAT_ALIASES = {
+    '16:9': 'ppt169',
+    '16x9': 'ppt169',
+    '4:3': 'ppt43',
+    '4x3': 'ppt43',
+    '16:10': 'ppt1610',
+    '16x10': 'ppt1610',
+    'ig_45': 'ig_portrait',
+    'ig45': 'ig_portrait',
+    'ig_feed': 'ig_portrait',
+    'instagram_portrait': 'ig_portrait',
+    'instagram_feed': 'ig_portrait',
+    'ins竖图': 'ig_portrait',
     'xhs': 'xiaohongshu',
+    'rednote': 'xiaohongshu',
+    '小红书': 'xiaohongshu',
     'wechat_moment': 'moments',
     'wechat-moment': 'moments',
+    'ig_square': 'moments',
+    'instagram_square': 'moments',
+    'taobao_main': 'moments',
+    'ecommerce_square': 'moments',
+    '电商主图': 'moments',
     '朋友圈': 'moments',
-    '小红书': 'xiaohongshu',
+    '方图': 'moments',
+    'reels': 'story',
+    'tiktok': 'story',
+    'douyin': 'story',
+    'shorts': 'story',
+    'ig_story': 'story',
+    'instagram_story': 'story',
+    '抖音': 'story',
+    '视频号': 'story',
+    '竖屏': 'story',
+    'pinterest_pin': 'pinterest',
+    'poster_23': 'pinterest',
+    'wechat_header': 'wechat',
+    'wechat_cover': 'wechat',
+    '公众号': 'wechat',
+    '公众号头图': 'wechat',
+    'opengraph': 'og_card',
+    'og_image': 'og_card',
+    'link_card': 'og_card',
+    'twitter_card': 'og_card',
+    'facebook_cover': 'fb_cover',
+    'fb_banner': 'fb_cover',
+    'youtube_thumbnail': 'banner',
+    'yt_thumb': 'banner',
+    'bilibili_cover': 'banner',
+    '横幅': 'banner',
+    'youtube_art': 'youtube_banner',
+    'yt_banner': 'youtube_banner',
+    'youtube_channel': 'youtube_banner',
+    'x_header': 'social_header',
+    'twitter_header': 'social_header',
+    'weibo_header': 'social_header',
+    'email_header': 'social_header',
+    'linkedin_cover': 'linkedin_banner',
+    'li_banner': 'linkedin_banner',
+    'a4_portrait': 'a4',
+    'a4_resume': 'a4',
+    'a4_flyer': 'a4',
+    'a4竖版': 'a4',
+    '简历': 'a4',
+    'a4-landscape': 'a4_landscape',
+    'a4横版': 'a4_landscape',
+    'us_letter': 'letter',
+    'letter_portrait': 'letter',
+    'us_letter_landscape': 'letter_landscape',
+    'letter-landscape': 'letter_landscape',
+    'greeting_card': 'invitation',
+    'postcard_57': 'invitation',
+    '邀请函': 'invitation',
+    '贺卡': 'invitation',
+    'name_card': 'business_card',
+    'business-card': 'business_card',
+    '名片': 'business_card',
+    'taobao_detail': 'ecommerce_detail',
+    'tmall_detail': 'ecommerce_detail',
+    '电商详情': 'ecommerce_detail',
+    '详情页': 'ecommerce_detail',
+    '21:9': 'cinema219',
+    '21x9': 'cinema219',
+    'widescreen_219': 'cinema219',
+    '32:9': 'ultrawide',
+    '32x9': 'ultrawide',
+    'led_ultrawide': 'ultrawide',
+    '超宽屏': 'ultrawide',
+    'standee': 'rollup',
+    'roll_up': 'rollup',
+    'roll-up': 'rollup',
+    'infographic': 'rollup',
+    '易拉宝': 'rollup',
+    '长图': 'rollup',
 }
+
+# These describe common project subjects as well as explicit CLI formats.
+_TOPIC_ALIASES = {'简历', '名片', '长图', '横幅', '方图', '竖屏', '详情页'}
+_DIRECTORY_FORMATS = sorted(
+    CANVAS_FORMATS.keys() | (CANVAS_FORMAT_ALIASES.keys() - _TOPIC_ALIASES),
+    key=len, reverse=True,
+)
+# Display names used in older design specs and locks.
+_CANVAS_NAMES = {
+    **{item['name']: key for key, item in CANVAS_FORMATS.items()},
+    '小红书': 'xiaohongshu',
+    'Moments/Instagram': 'moments',
+    'Story/Vertical': 'story',
+    'Horizontal Banner': 'banner',
+    'E-Commerce Detail / Rack 1:2': 'ecommerce_detail',
+}
+_DEFERRED_CANVAS_PREFIX = "Canvas is determined during authoring and recorded in spec_lock.md"
+DEFERRED_CANVAS_MESSAGE = f"{_DEFERRED_CANVAS_PREFIX} (Guided Mode) or the first SVG (Quick Mode)."
 
 _DESIGN_SPEC_NAMES = (
     'design_spec.md',
@@ -114,12 +325,70 @@ def normalize_canvas_format(format_key: str) -> str:
     return CANVAS_FORMAT_ALIASES.get(key, key)
 
 
-def parse_project_name(dir_name: str) -> Dict[str, str]:
+def canvas_format_id(value: str) -> str:
+    """Resolve registered keys, aliases and historical Markdown display names."""
+    key = _CANVAS_NAMES.get(value.strip(), normalize_canvas_format(value))
+    return key if key in CANVAS_FORMATS else 'unknown'
+
+
+def initialized_canvas(project: Path) -> Optional[str]:
+    """Return the pinned canvas, '' for deferred authoring, or None without a marker."""
+    try:
+        readme = (project / 'README.md').read_text(encoding='utf-8-sig')
+    except (OSError, UnicodeError):
+        return None
+    for key, value in field_rows(readme):
+        if key == 'Canvas format':
+            pinned = canvas_format_id(value)
+            return pinned if pinned in CANVAS_FORMATS else ''
+    # Older projects used "(Default)" and "(Quick)" after the same marker.
+    if any(line.strip().startswith(f'- {_DEFERRED_CANVAS_PREFIX}') for _, line in markdown_lines(readme)):
+        return ''
+    return None
+
+
+def _viewbox_format(viewbox: str) -> str:
+    return next((key for key, item in CANVAS_FORMATS.items()
+                 if item['viewbox'] == viewbox), 'unknown')
+
+
+def _artifact_canvas(project: Path, spec_file: Optional[str], svg_files: List[Path]) -> Optional[str]:
+    """Prefer authored metadata, then the first page. Custom canvases block suffix guessing."""
+    try:
+        text = (project / (spec_file or 'spec_lock.md')).read_text(encoding='utf-8-sig')
+    except (OSError, UnicodeError):
+        text = ''
+    for block in split_spec_blocks(text).blocks:
+        if block.section not in ('II', 'canvas'):
+            continue
+        fields = {k.lower(): v for k, v in field_rows(text[block.start:block.end])}
+        key = canvas_format_id(fields.get('format', ''))
+        if key in CANVAS_FORMATS:
+            return key
+        if fields.get('viewbox'):
+            try:
+                return _viewbox_format(parse_project_viewbox(fields['viewbox']).canonical)
+            except CanvasContractError:
+                continue
+    if text and (value := project_information(text).get('Canvas Format')):
+        key = canvas_format_id(re.sub(r'\s*\(\d+\s*[x×]\s*\d+\)$', '', value))
+        if key in CANVAS_FORMATS:
+            return key
+    for svg in svg_files:
+        try:
+            return _viewbox_format(read_project_viewbox(svg).canonical)
+        except CanvasContractError:
+            continue  # The validator reports malformed pages separately.
+    return None
+
+
+def parse_project_name(dir_name: str, *, canvas_format: Optional[str] = None) -> Dict[str, str]:
     """
     Parse project information from the project directory name.
 
     Args:
         dir_name: Project directory name
+        canvas_format: Explicit format limiting suffix removal, or None to infer it
 
     Returns:
         Dictionary containing name, format, date
@@ -132,8 +401,6 @@ def parse_project_name(dir_name: str) -> Dict[str, str]:
         'date_formatted': 'Unknown date'
     }
 
-    dir_name_lower = dir_name.lower()
-
     # Extract date (format: _YYYYMMDD)
     date_match = re.search(r'_(\d{8})$', dir_name)
     if date_match:
@@ -145,31 +412,22 @@ def parse_project_name(dir_name: str) -> Dict[str, str]:
         except ValueError:
             pass
 
-    # Prefer parsing standard format: name_format_YYYYMMDD
-    full_match = re.match(r'^(?P<name>.+)_(?P<format>[a-z0-9_-]+)_(?P<date>\d{8})$', dir_name_lower)
-    if full_match:
-        raw_format = full_match.group('format')
-        normalized_format = normalize_canvas_format(raw_format)
-        if normalized_format in CANVAS_FORMATS:
-            result['format'] = normalized_format
-            result['format_name'] = CANVAS_FORMATS[normalized_format]['name']
-            result['name'] = dir_name[:len(full_match.group('name'))]
-            return result
-
-    # Fallback: only match trailing `_format` to avoid deleting parts of the project name
-    sorted_formats = sorted(CANVAS_FORMATS.keys(), key=len, reverse=True)
-    for fmt_key in sorted_formats:
-        if re.search(rf'_{re.escape(fmt_key)}(?:_\d{{8}})?$', dir_name_lower):
-            result['format'] = fmt_key
-            result['format_name'] = CANVAS_FORMATS[fmt_key]['name']
+    # A pinned banner may follow a topic ending in "youtube" or "linkedin".
+    base_name = re.sub(r'_\d{8}$', '', dir_name)
+    base_lower = base_name.lower()
+    result['name'] = base_name
+    for candidate in _DIRECTORY_FORMATS:
+        suffix = f'_{candidate}'
+        if len(base_name) <= len(suffix) or not base_lower.endswith(suffix):
+            continue
+        key = normalize_canvas_format(candidate)
+        if canvas_format is None or key == canvas_format:
+            canvas_format = key
+            result['name'] = base_name[:-len(suffix)]
             break
-
-    # Extract project name (only remove trailing date and format suffix)
-    name = re.sub(r'_\d{8}$', '', dir_name)
-    if result['format'] != 'unknown':
-        name = re.sub(rf'_{re.escape(result["format"])}$', '', name, flags=re.IGNORECASE)
-    result['name'] = name
-
+    if canvas_format in CANVAS_FORMATS:
+        result['format'] = canvas_format
+        result['format_name'] = CANVAS_FORMATS[canvas_format]['name']
     return result
 
 
@@ -187,17 +445,9 @@ def get_project_info(project_path: str) -> Dict:
     # ``.`` or ``..`` carry no name of their own; parse the real directory name.
     dir_name = project_path.resolve().name
 
-    # Parse directory name
-    parsed = parse_project_name(dir_name)
-
     info = {
         'path': str(project_path),
         'dir_name': dir_name,
-        'name': parsed['name'],
-        'format': parsed['format'],
-        'format_name': parsed['format_name'],
-        'date': parsed['date'],
-        'date_formatted': parsed['date_formatted'],
         'exists': project_path.exists(),
         'svg_count': 0,
         'has_spec': False,
@@ -208,7 +458,8 @@ def get_project_info(project_path: str) -> Dict:
         'svg_files': []
     }
 
-    if not project_path.exists():
+    if not info['exists']:
+        info.update(parse_project_name(dir_name))
         return info
 
     # Check README.md
@@ -231,12 +482,18 @@ def get_project_info(project_path: str) -> Dict:
 
     # Count SVG files
     svg_output = project_path / 'svg_output'
+    svg_files = []
     if svg_output.exists():
         svg_files = discover_slide_svgs(svg_output)
         info['svg_count'] = len(svg_files)
         info['svg_files'] = [f.name for f in svg_files]
 
-    # Get canvas format details
+    initialized = initialized_canvas(project_path)
+    explicit = initialized or _artifact_canvas(project_path, info['spec_file'], svg_files)
+    # Deferred initialization added only a date, never a format suffix.
+    info.update(parse_project_name(dir_name, canvas_format='' if initialized == '' else explicit))
+    if initialized == '' and explicit in CANVAS_FORMATS:
+        info.update(format=explicit, format_name=CANVAS_FORMATS[explicit]['name'])
     if info['format'] in CANVAS_FORMATS:
         info['canvas_info'] = CANVAS_FORMATS[info['format']]
 
@@ -715,7 +972,7 @@ def validate_project_structure(
     has_spec = any((project_path / name).is_file() for name in _DESIGN_SPEC_NAMES)
     guided = has_spec or (project_path / 'spec_lock.md').is_file()
     if guided and not (project_path / 'README.md').exists():
-        msg = "Missing README.md (optional project notes; nothing reads it)"
+        msg = "Missing README.md (optional project notes and initialization metadata)"
         if use_helper and verbose:
             msg += "\n" + ErrorHelper.format_error_message('missing_readme',
                                                            {'project_path': str(project_path)})
@@ -789,6 +1046,7 @@ def validate_svg_viewbox(svg_files: List[Path], expected_format: Optional[str] =
 
     # Determine expected viewBox
     expected_viewbox = None
+    expected_format = normalize_canvas_format(expected_format or '')
     if expected_format and expected_format in CANVAS_FORMATS:
         expected_viewbox = parse_project_viewbox(
             CANVAS_FORMATS[expected_format]['viewbox'],

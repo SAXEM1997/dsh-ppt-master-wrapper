@@ -5,7 +5,8 @@ Usage:
     python3 scripts/project_manager.py init <project_name> [--format <registered_format>]
         [--dir <path>] [--quick-generate]
     python3 scripts/project_manager.py import-sources <project_path> <source1> [<source2> ...] [--move | --copy]
-    python3 scripts/project_manager.py inspect-reference <project_path> <ref.pptx> [...] [--skip-preview] [--json]
+    python3 scripts/project_manager.py inspect-reference <project_path> <ref> [ref ...]
+        [--max-pages N | --pages LIST] [--skip-preview] [--json]
     python3 scripts/project_manager.py scaffold-spec <project_path>
     python3 scripts/project_manager.py scaffold-lock <project_path>
     python3 scripts/project_manager.py compile-lock <project_path> [--json]
@@ -47,12 +48,6 @@ from urllib.parse import urlparse
 
 from . import quick_verify
 from .commands import COMMAND_STAGES, next_commands, next_commands_hint
-from .page_context import (
-    build_page_context,
-    page_context_usage_report,
-    record_page_context_usage,
-    render_page_context,
-)
 from .paths import (
     PROJECTS_ROOT,
     REPO_ROOT,
@@ -70,6 +65,7 @@ from workflow_log import append_note  # noqa: E402
 try:
     from project_utils import (
         CANVAS_FORMATS,
+        DEFERRED_CANVAS_MESSAGE,
         get_project_info as get_project_info_common,
         normalize_canvas_format,
         validate_project_structure,
@@ -81,6 +77,7 @@ except ImportError:
         sys.path.insert(0, str(tools_dir))
     from project_utils import (  # type: ignore
         CANVAS_FORMATS,
+        DEFERRED_CANVAS_MESSAGE,
         get_project_info as get_project_info_common,
         normalize_canvas_format,
         validate_project_structure,
@@ -112,10 +109,6 @@ BITMAP_IMAGE_SUFFIXES = {
 IMAGE_ASSET_SUFFIXES = BITMAP_IMAGE_SUFFIXES | {
     ".emf", ".wmf", ".svg",
 }
-DEFERRED_CANVAS_MESSAGE = (
-    "Canvas is determined during authoring and recorded in spec_lock.md "
-    "(Guided Mode) or the first SVG (Quick Mode)."
-)
 
 
 _IMPORT_LOCK_FILENAME = ".import-sources.lock"
@@ -495,7 +488,8 @@ class ProjectManager:
                     "- `templates/`: project templates\n"
                     "- `live_preview/`: browser preview runtime files and history (lock.json, server.log, edits.jsonl, annotations.jsonl)\n"
                     "- `sources/`: source materials and normalized markdown\n"
-                    "- `analysis/`: machine-extracted intermediate analysis (PPTX intake, image_analysis.csv) — the pipeline's canonical must-read source/asset facts\n"
+                    "- `analysis/`: read PPTX intake and image_analysis.csv for source and asset facts. "
+                    "Keep `reference_decks/` isolated for visual guidance only.\n"
                     "- `validation/`: cold workflow audit log, SVG quality reports, and PPTX postflight audit reports\n"
                     "- `exports/`: final native DrawingML pptx deliverables only (timestamped); `_native_charts_tables.pptx` name with `--native-charts-and-tables`, `_narrated.pptx` name when narration audio is embedded\n"
                     "- `backup/<timestamp>/`: svg_output/ archive for exports to the default output path "
@@ -1439,16 +1433,14 @@ class ProjectManager:
         )
 
         if project_path_obj.exists() and project_path_obj.is_dir():
-            project_info = get_project_info_common(str(project_path_obj))
+            info = get_project_info_common(str(project_path_obj))
             artifact_errors, artifact_warnings = validate_project_artifacts(
                 project_path_obj,
-                project_info,
+                info,
             )
             errors.extend(artifact_errors)
             warnings.extend(artifact_warnings)
 
-        if project_path_obj.exists() and project_path_obj.is_dir():
-            info = get_project_info_common(str(project_path_obj))
             if info.get("svg_files"):
                 svg_files = [project_path_obj / "svg_output" / name for name in info["svg_files"]]
                 expected_format = info.get("format")
@@ -1487,7 +1479,8 @@ def build_parser() -> argparse.ArgumentParser:
   python3 scripts/project_manager.py init demo
   python3 scripts/project_manager.py init widescreen --format ppt169
   python3 scripts/project_manager.py import-sources projects/demo file.md
-  python3 scripts/project_manager.py inspect-reference projects/demo report.pptx --json
+  python3 scripts/project_manager.py inspect-reference projects/demo brand.pptx report.pdf cover.png --json
+  python3 scripts/project_manager.py inspect-reference projects/demo report.pdf --pages 1,3-5
   python3 scripts/project_manager.py quick-verify projects/demo --json
   python3 scripts/project_manager.py compile-lock projects/demo
   python3 scripts/project_manager.py validate projects/demo
@@ -1543,8 +1536,16 @@ def build_parser() -> argparse.ArgumentParser:
         "inspect-reference", help="Inspect one-off visual references without importing content sources",
     )
     inspect.add_argument("project_path", type=Path, help="Existing project directory")
-    inspect.add_argument("references", type=Path, nargs="+", metavar="ref.pptx", help="Reference decks")
-    inspect.add_argument("--skip-preview", action="store_true", help="Skip LibreOffice rendering")
+    inspect.add_argument(
+        "references", type=Path, nargs="+", metavar="ref", help="Local PPTX, PDF or static PNG/JPEG/WebP",
+    )
+    inspect.add_argument(
+        "--max-pages", metavar="N", help="Sample uniformly only when a PDF exceeds N pages (default 100)",
+    )
+    inspect.add_argument(
+        "--pages", metavar="LIST", help="Full previews for selected pages of one PDF, e.g. 1,3-5. Excludes --max-pages",
+    )
+    inspect.add_argument("--skip-preview", action="store_true", help="Skip page PNGs and preview sheets")
     inspect.add_argument("--json", action="store_true", help="Print one compact JSON receipt")
 
     scaffold_spec = subparsers.add_parser(
@@ -1752,7 +1753,10 @@ def main(argv: list[str] | None = None) -> int:
                 if args.command == "inspect-reference":
                     from .reference_decks import format_inspection, inspect_references
 
-                    receipt = inspect_references(args.project_path, args.references, skip_preview=args.skip_preview)
+                    receipt = inspect_references(
+                        args.project_path, args.references, skip_preview=args.skip_preview,
+                        max_pages=args.max_pages, pages=args.pages,
+                    )
                 elif args.command == "reconstruct-spec":
                     from .reconstruct_spec import reconstruct_spec
 
@@ -1822,6 +1826,8 @@ def main(argv: list[str] | None = None) -> int:
             return 0
 
         if args.command == "page-context":
+            from .page_context import build_page_context, record_page_context_usage, render_page_context
+
             result = build_page_context(args.project_path, args.page)
             output, measured_reads = render_page_context(
                 result,
@@ -1844,6 +1850,8 @@ def main(argv: list[str] | None = None) -> int:
             return 0
 
         if args.command == "page-context-report":
+            from .page_context import page_context_usage_report
+
             report = page_context_usage_report(args.project_path)
             print(json.dumps(report, ensure_ascii=False, indent=2))
             return 0

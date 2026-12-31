@@ -1,6 +1,6 @@
 # Page Transitions & Per-Element Animations
 
-Execution contract for generated-PPTX **page transitions** and **per-element object animations**, including deterministic Morph pairing: defaults, sidecar semantics, anchor selection, validation, and package read-back.
+Plan transitions, object animations and deterministic Morph pairing for generated PPTX.
 
 ## Capability Menu — Open Here
 
@@ -15,12 +15,13 @@ Page authoring establishes the two slide states for Morph and the groups that ca
 | Ambient motion behind a fixed foreground | Group the moving image or atmosphere layer and frame both ends of the preset `path_*` travel | Page authoring, then §4.1 |
 | Carousel, counting numerals, parallax depth, click-to-reveal | §4.2 illustrates recurring combinations of page states, paths, and shape triggers | Page authoring and motion pass |
 | Unattended looping playback | `--auto-advance <seconds>`, optionally with `-t none`; add `--kiosk` when the show must loop and ignore clicks (signage, a touch guide navigated by its own buttons) | Export; §3 |
-| A transition or object animation needs an audible cue | Optional `transition.sound` or object `sound`, selected only after the visual solution is complete and synced from the global library; a narrated MP4 uses either the verified native-export mix or explicit slideshow capture, never both | Post-motion; §2.2 |
+| A transition or object animation needs an audible cue | Optional `transition.sound` or object `sound`, selected after visual motion is final and synced from the global library; narrated MP4 uses either verified native mix or explicit capture, never both | Post-motion; §2.2 |
+| Dense reading/discussion decks (executive, consulting, policy, financial, academic) | Default to `fade` or `none` only (`-a none`). Add in-slide object builds only on explicit request for staged reveals, and Morph only on explicit request for Morph. | Export, §1 |
 | Nothing should move | `--no-animations` | Export, §2 |
 
-**Hard rule — Morph geometry precedes pairing**. Where a subject continues across slides, author both states and record compatible direct-root group IDs even for static delivery. For deterministic playback, declare pairs in `animations.json` (§2.1). `-t morph` alone relies on PowerPoint heuristics.
+**Hard rule — Morph geometry precedes pairing**. Author both states and compatible direct-root group IDs even for static delivery. For selected Morph transitions, declare pairs in `animations.json` (§2.1), as `-t morph` relies on PowerPoint heuristics.
 
-Choose motion per page from its communication job.
+Match motion to each page’s purpose.
 
 ---
 

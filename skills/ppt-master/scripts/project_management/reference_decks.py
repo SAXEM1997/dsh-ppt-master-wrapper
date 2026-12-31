@@ -6,13 +6,13 @@ Summarize imported visuals under analysis/reference_decks/ for either Generate
 mode. See docs/project.md for the output paths and preview statuses.
 
 Usage:
-    python3 scripts/project_manager.py inspect-reference <project_path> <ref.pptx> [options]
+    python3 scripts/project_manager.py inspect-reference <project_path> <ref> [ref ...] [options]
 
 Examples:
-    python3 scripts/project_manager.py inspect-reference projects/demo brand.pptx report.pptx --json
+    python3 scripts/project_manager.py inspect-reference projects/demo brand.pptx report.pdf cover.png --json
 
 Dependencies:
-    The bundled template importer, Pillow and optional LibreOffice preview tools.
+    Pillow, the bundled PPTX importer, optional LibreOffice and PyMuPDF or Poppler for PDFs.
 """
 
 from __future__ import annotations
@@ -20,16 +20,19 @@ from __future__ import annotations
 import json
 import ntpath
 import re
+import shutil
 import subprocess
 import tempfile
+import zipfile
 from collections import Counter, defaultdict
 from pathlib import Path, PureWindowsPath
 from xml.etree import ElementTree as ET
 
 from PIL import Image, ImageDraw, ImageOps
 
-from delivery_artifacts import write_atomic_json
-from finalize_svg import _publish_candidate_directory
+from contact_sheet import build_contact_sheets
+from delivery_artifacts import publish_candidate_directory, write_atomic_json
+from pptx_ooxml.ooxml import _parse_slide_refs, _read_xml, _xml_bytes
 from pptx_workspace import AUTHORING_SVG_DIR, template_manifest_path
 from svg_quality.image_references import external_image_reference_basename
 from svg_to_pptx.drawingml.elements import _read_image_size
@@ -39,9 +42,17 @@ from template_import.manifest import _effective_inherited_image_assets
 
 from .cli import sanitize_name
 from .quick_verify import _run
+from .reference_images import (
+    IMAGE_FORMATS,
+    PREVIEW_EDGE,
+    inspect_image,
+    preview_summary,
+)
+from .reference_pdf import DEFAULT_MAX_PAGES, inspect_pdf, pdf_engine, pdf_selection
 
 _ROOT = Path("analysis/reference_decks")
 _HEX_RE = re.compile(r"#[0-9a-fA-F]{6}")
+_REFERENCE_TYPES = {".pptx": "pptx", ".pdf": "pdf", **dict.fromkeys(IMAGE_FORMATS, "image")}
 
 
 def _new_slug(source: Path, taken: set[str]) -> str:
@@ -171,7 +182,7 @@ def _images(
     )
 
 
-def _summarize(workspace: Path, source: Path, output: Path) -> dict:
+def _summarize_pptx(workspace: Path, source: Path, output: Path) -> dict:
     manifest = json.loads(template_manifest_path(workspace).read_text(encoding="utf-8"))
     size = manifest["slideSize"]
     width, height = size["width_px"], size["height_px"]
@@ -204,8 +215,7 @@ def _summarize(workspace: Path, source: Path, output: Path) -> dict:
     images = _images(workspace, output, usage, master_usage, layout_usage)
     assets_sheet = _build_assets_sheet(workspace, output, images)
     return {
-        "source_pptx": str(source), "name": source.name, "slug": output.name,
-        "output_dir": output.as_posix(),
+        "source_pptx": str(source), "backend": "pptx_template_import", "warnings": [],
         "canvas": {"width_px": width, "height_px": height, "viewBox": f"0 0 {width} {height}"},
         "slide_count": len(slides), "master_count": len(masters), "layout_count": len(layouts),
         "theme_colors": manifest["theme"]["colors"],
@@ -216,33 +226,118 @@ def _summarize(workspace: Path, source: Path, output: Path) -> dict:
     }
 
 
-def _preview(source: Path, workspace: Path, output: Path, skip: bool) -> dict:
+def _preview_source(source: Path, temporary: Path) -> Path:
+    """Show hidden slides in a throwaway copy so Impress keeps the original numbering."""
+    with zipfile.ZipFile(source) as package:
+        updates = {}
+        for ref in _parse_slide_refs(package):
+            slide = _read_xml(package, ref.part_name)
+            if slide.get("show", "").strip().lower() in {"0", "false", "off"}:
+                del slide.attrib["show"]
+                updates[ref.part_name] = _xml_bytes(slide)
+        if not updates:
+            return source
+        copy = temporary / source.name
+        with zipfile.ZipFile(copy, "x", compression=zipfile.ZIP_DEFLATED) as target:
+            for part in package.infolist():
+                if part.filename in updates:
+                    target.writestr(part.filename, updates[part.filename])
+                else:
+                    with package.open(part) as src, target.open(part.filename, "w") as dst:
+                        shutil.copyfileobj(src, dst)
+        return copy
+
+
+def _preview_pptx(source: Path, workspace: Path, output: Path, slide_count: int, skip: bool) -> dict:
     if skip:
-        return {"preview_status": "skipped", "contact_sheet": None}
+        return preview_summary(output)
     try:
         import pptx_preview
 
         if not pptx_preview._find_soffice():
-            return {"preview_status": "skipped_no_libreoffice", "contact_sheet": None}
-        sheet = Path("preview/contact_sheet.png")
+            return preview_summary(output, status="skipped_no_libreoffice")
+        preview = workspace / "preview"
+        render_source = _preview_source(source, workspace.parent)
         result = _run(
-            "pptx_preview.py", source, "--out-dir", workspace / "preview", "--json", receipt=True,
+            "pptx_preview.py", render_source, "--out-dir", preview, "--no-contact-sheet", "--json", receipt=True,
         )
-        rendered = workspace / sheet
-        if result.get("status") == "failed" or not rendered.is_file() or not rendered.stat().st_size:
-            raise RuntimeError(result.get("error") or "Preview produced no contact sheet")
-        return {"preview_status": "passed", "contact_sheet": (output / sheet).as_posix()}
-    except (ImportError, OSError, RuntimeError, ValueError, subprocess.SubprocessError) as exc:
+        if result.get("status") == "failed":
+            raise RuntimeError(result.get("error") or "Preview failed")
+        pngs = [Path(path) for path in result.get("pngs", [])]
+        if len(pngs) != slide_count:
+            raise RuntimeError(f"Rendered {len(pngs)} of {slide_count} slides. Check the presentation in Impress.")
+        sheets = build_contact_sheets(pngs, preview / "contact_sheet.png", title="Presentation preview")
+        return preview_summary(output, sheets)
+    except (ImportError, OSError, RuntimeError, ValueError, subprocess.SubprocessError,
+            ET.ParseError, zipfile.BadZipFile) as exc:
         error = " ".join(str(exc).split())[:300]
-        return {"preview_status": "failed", "contact_sheet": None, "preview_error": error}
+        return {**preview_summary(output, status="failed"), "preview_error": error}
+
+
+def _inspect_pptx(source: Path, workspace: Path, output: Path, *, skip_preview: bool) -> dict:
+    try:
+        _run("pptx_template_import.py", source, "-o", workspace)
+    except RuntimeError as exc:
+        raise RuntimeError(f"Cannot inspect {source}: {exc}") from exc
+    summary = _summarize_pptx(workspace, source, output)
+    summary.update(_preview_pptx(source, workspace, output, summary["slide_count"], skip_preview))
+    return summary
+
+
+def _source_identity(summary: dict) -> tuple[str, Path]:
+    """Read historical source_pptx summaries without reopening the original."""
+    kind = summary.get("source_type")
+    if kind is None and "source_pptx" in summary:
+        kind = "pptx"
+    if kind not in {"pptx", "pdf", "image"}:
+        raise ValueError("Unsupported reference type")
+    raw = summary.get("source_path")
+    if raw is None and kind == "pptx":
+        raw = summary.get("source_pptx")
+    if not isinstance(raw, str) or not raw:
+        raise ValueError("Missing reference source path")
+    return kind, Path(raw)
+
+
+def _contact_sheets(record: dict) -> list[str]:
+    """Accept summaries and receipts written before pagination."""
+    if "contact_sheets" in record:
+        return record["contact_sheets"]
+    return [record["contact_sheet"]] if record.get("contact_sheet") else []
 
 
 def _index_entry(summary: dict) -> dict:
+    kind, source = _source_identity(summary)
+    output = _ROOT / summary["slug"]
+    if summary["output_dir"] != output.as_posix():
+        raise ValueError("Invalid reference output directory")
+    identity = {
+        "source_type": kind, "source_path": str(source), "summary_path": (output / "summary.json").as_posix(),
+        "contact_sheets": _contact_sheets(summary),
+    }
+    if kind != "pptx":
+        keys = (
+            "name", "slug", "output_dir", "backend", "analysis_level", "page_count",
+            "dominant_orientation", "contact_sheet", "preview_status", "warnings",
+        )
+        entry = {**identity, **{key: summary[key] for key in keys}, "sample_count": len(summary["sampled_pages"])}
+        if kind == "pdf":
+            entry["preview_mode"] = summary.get("preview_mode", "full" if entry["contact_sheet"] else "skipped")
+            if "sampling" in summary:
+                entry["sampling"] = summary["sampling"]
+        else:
+            page = summary["pages"][0]
+            entry.update(image_format=summary["image_format"], width_px=page["width_px"], height_px=page["height_px"])
+        for key in ("top_fill_colors", "top_stroke_colors", "top_text_colors", "top_fonts", "top_pixel_colors"):
+            if key in summary:
+                entry[key] = summary[key][:3] if summary[key] else summary[key]
+        return entry
+
     images = summary["reusable_images"]
     canvas = summary["canvas"]
     return {
         **{k: v for k, v in summary.items() if k not in {"slides", "reusable_images"}},
-        "summary_path": f"{summary['output_dir']}/summary.json",
+        **identity,
         "image_count": len(images),
         "master_layout_image_count": sum(1 for item in images if item.get("from_master_or_layout")),
         "canvas_sized_image_count": sum(
@@ -263,26 +358,58 @@ def _published(root: Path) -> tuple[dict[Path, dict], set[str]]:
             continue
         try:
             summary = json.loads(path.read_text(encoding="utf-8"))
-            if summary["slug"] == directory.name:
-                entries[Path(summary["source_pptx"])] = _index_entry(summary)
-        except (KeyError, TypeError, ValueError) as exc:
+            if summary["slug"] != directory.name:
+                raise ValueError("Reference slug does not match directory")
+            entry = _index_entry(summary)
+            entries[Path(entry["source_path"])] = entry
+        except (KeyError, IndexError, TypeError, ValueError) as exc:
             raise ValueError(f"Cannot read reference summary {path}: {exc}") from exc
     return entries, taken
 
 
-def inspect_references(project: Path, references: list[Path], *, skip_preview: bool = False) -> dict:
+def _sources(references: list[Path]) -> dict[Path, str]:
+    sources = {}
+    for path in references:
+        source = path.expanduser().resolve()
+        suffix, resolved = path.suffix.lower(), source.suffix.lower()
+        kind = _REFERENCE_TYPES.get(suffix)
+        if not kind or _REFERENCE_TYPES.get(resolved) != kind or (
+            IMAGE_FORMATS.get(suffix) != IMAGE_FORMATS.get(resolved)
+        ):
+            raise ValueError(f"Expected a matching .pptx, .pdf, .png, .jpg, .jpeg or .webp reference file: {path}")
+        if not source.is_file():
+            raise ValueError(f"Reference file does not exist or is not a file: {source}")
+        sources[source] = kind
+    return sources
+
+
+def _page_limit(pdf_count: int, max_pages: int | str | None, pages: str | None) -> int:
+    if pages is not None and max_pages is not None:
+        raise ValueError("--pages and --max-pages are mutually exclusive")
+    if pages is not None and pdf_count != 1:
+        raise ValueError("--pages requires exactly one PDF reference")
+    if max_pages is None:
+        return DEFAULT_MAX_PAGES
+    if not pdf_count:
+        raise ValueError("--max-pages requires at least one PDF reference")
+    if not re.fullmatch(r"[0-9]+", str(max_pages)) or int(max_pages) < 1:
+        raise ValueError("--max-pages must be a positive integer")
+    return int(max_pages)
+
+
+def inspect_references(
+    project: Path, references: list[Path], *, skip_preview: bool = False,
+    max_pages: int | str | None = None, pages: str | None = None,
+) -> dict:
     """Inspect a batch without archiving inputs or populating the project image pool."""
     project = project.expanduser().resolve()
     if not project.is_dir():
         raise ValueError(f"Project directory does not exist: {project}")
-    sources = []
-    for path in references:
-        source = path.expanduser().resolve()
-        if path.suffix.lower() != ".pptx" or source.suffix.lower() != ".pptx":
-            raise ValueError(f"Expected a .pptx reference file: {path}")
-        if not source.is_file():
-            raise ValueError(f"Reference file does not exist or is not a file: {source}")
-        sources.append(source)
+    sources = _sources(references)
+    pdfs = [path for path, kind in sources.items() if kind == "pdf"]
+    limit = _page_limit(len(pdfs), max_pages, pages)
+    engine = pdf_engine() if pdfs else None
+    explicit = pdf_selection(pdfs[0], engine, pages=pages, max_pages=limit) if pages is not None else None
 
     root = project / _ROOT
     if root.resolve() != root:
@@ -291,43 +418,86 @@ def inspect_references(project: Path, references: list[Path], *, skip_preview: b
     inspected = []
     with directory_write_lock(root, lock_name=".inspect.lock"):
         entries, taken = _published(root)
-        for source in dict.fromkeys(sources):
+        outputs = {}
+        for source in sources:
             slug = entries[source]["slug"] if source in entries else _new_slug(source, taken)
             output = _ROOT / slug
             if any((project / output) in path.parents for path in sources):
                 raise ValueError(f"Reference input inside the output directory: {project / output}")
+            outputs[source] = output
+            taken.add(slug.casefold())
+
+        for source, kind in sources.items():
+            output = outputs[source]
             with tempfile.TemporaryDirectory(dir=root, prefix=".inspect-") as temporary:
                 workspace = Path(temporary) / "deck"
-                _run("pptx_template_import.py", source, "-o", workspace)
-                summary = _summarize(workspace, source, output)
-                summary.update(_preview(source, workspace, output, skip_preview))
+                if kind == "pptx":
+                    summary = _inspect_pptx(source, workspace, output, skip_preview=skip_preview)
+                elif kind == "pdf":
+                    selection = explicit or pdf_selection(source, engine, pages=None, max_pages=limit)
+                    summary = inspect_pdf(source, workspace, output, engine, selection, skip_preview=skip_preview)
+                else:
+                    summary = inspect_image(source, workspace, output, skip_preview=skip_preview)
+                summary.update(
+                    source_type=kind, source_path=str(source), name=source.name,
+                    slug=output.name, output_dir=output.as_posix(),
+                )
+                if any(project / folder in source.parents for folder in ("sources", "images")):
+                    summary["warnings"].append("This file already belongs to the project's sources or image pool.")
+                entry = _index_entry(summary)
                 write_atomic_json(workspace / "summary.json", summary, indent=2)
-                _publish_candidate_directory(workspace, project / output)
-            taken.add(slug.casefold())
-            entries[source] = _index_entry(summary)
-            inspected.append(entries[source])
+                publish_candidate_directory(workspace, project / output)
+            entries[source] = entry
+            inspected.append(entry)
             write_atomic_json(root / "index.json", {"references": list(entries.values())}, indent=2)
     return {"index_path": (_ROOT / "index.json").as_posix(), "references": inspected}
+
+
+def _visual_cues(item: dict) -> list[str]:
+    label = f"[OK] {item['name']}"
+    if item.get("source_type", "pptx") == "pptx":
+        canvas = item["canvas"]
+        colors = ", ".join(row["hex"] for row in item["top_svg_colors"][:5])
+        fonts = " / ".join(row["font_family"] for row in item["top_svg_fonts"][:2])
+        return [
+            f"{label} | {item['slide_count']} slides | {canvas['width_px']} x {canvas['height_px']} px",
+            f"  Colors: {colors or '-'} | Fonts: {fonts or '-'}",
+            f"  Images: {item['image_count']} ({item['canvas_sized_image_count']} at least canvas size, "
+            f"{item['master_layout_image_count']} master/layout)",
+        ]
+    if item["source_type"] == "pdf":
+        lines = [
+            f"{label} | PDF | {item['page_count']} pages | {item['sample_count']} inspected | "
+            f"{item['dominant_orientation']}",
+            f"  Backend: {item['backend']} | {item['analysis_level']} analysis",
+        ]
+    else:
+        lines = [f"{label} | Image | {item['width_px']} x {item['height_px']} px"]
+    for key, name in (("fill", "Fill"), ("stroke", "Stroke"), ("text", "Text"), ("pixel", "Pixel colors")):
+        if rows := item.get(f"top_{key}_colors"):
+            lines.append(f"  {name}: " + ", ".join(row["hex"] for row in rows))
+    if fonts := item.get("top_fonts"):
+        lines.append("  Fonts: " + " / ".join(row["font_family"] for row in fonts))
+    return lines
 
 
 def format_inspection(receipt: dict) -> str:
     """Print the visual cues and project-relative paths for this invocation."""
     lines = []
     for item in receipt["references"]:
-        canvas = item["canvas"]
-        colors = ", ".join(row["hex"] for row in item["top_svg_colors"][:5])
-        fonts = " / ".join(row["font_family"] for row in item["top_svg_fonts"][:2])
-        preview = item["contact_sheet"] or item["preview_status"]
-        if "preview_error" in item:
-            preview += f" ({item['preview_error']})"
-        dimensions = f"{canvas['width_px']} x {canvas['height_px']} px"
-        lines.extend([
-            f"[OK] {item['name']} | {item['slide_count']} slides | {dimensions}",
-            f"  Colors: {colors or '-'} | Fonts: {fonts or '-'}",
-            f"  Images: {item['image_count']} ({item['canvas_sized_image_count']} at least canvas size, {item['master_layout_image_count']} master/layout)",
-            f"  Summary: {item['summary_path']}",
-            f"  Preview: {preview}",
-        ])
+        lines.extend(_visual_cues(item))
+        lines.extend(f"  Warning: {notice}" for notice in item.get("warnings", []))
+        lines.append(f"  Summary: {item['summary_path']}")
+        if sheets := _contact_sheets(item):
+            lines.extend(f"  Preview: {path}" for path in sheets)
+        else:
+            error = f" ({item['preview_error']})" if "preview_error" in item else ""
+            lines.append(f"  Preview: {item['preview_status']}{error}")
+        if item.get("preview_mode") == "overview":
+            lines.append(
+                f"  Overview: review all sheets, then rerun with --pages <list> for {PREVIEW_EDGE}px "
+                "close-ups of representative layouts."
+            )
         if item.get("assets_sheet"):
             lines.append(f"  Assets: {item['assets_sheet']}")
     return "\n".join([*lines, f"Index: {receipt['index_path']}"])

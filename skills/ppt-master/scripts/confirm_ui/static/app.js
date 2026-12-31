@@ -10,6 +10,7 @@
             page_title: "PPT Master · Preferences",
             canvas: "Canvas size",
             custom_canvas: "Custom size",
+            canvas_invalid: "Choose a preset or enter width × height in whole pixels (96–5376 per side).",
             primary_language: "Content language",
             reference_doc: "Reference document (optional)",
             reference_placeholder: "Local Markdown, design_spec.md or brand guidelines path. Leave blank for no restriction.",
@@ -97,7 +98,7 @@
             core_message: "Core message / decision ask / action",
             placeholder_core_message: "Which claims, requests, or actions must land even if little else is remembered?",
             delivery_context: "Delivery context (name the primary)",
-            placeholder_delivery_context: "e.g. Primary: presenter-led 20-minute leadership review. Secondary: reader-led approval copy shared afterward.",
+            placeholder_delivery_context: "e.g. Presenter-led 20-min review; or standalone print handout, mobile swipe cards, cropped social cover, or 3 m exhibition signage.",
             artifact_afterlife: "Artifact afterlife",
             placeholder_artifact_afterlife: "e.g. approval, review, audit, archive, hand-off, or reuse; leave blank when no later use is expected.",
             stage1_current_value_hint: "Keep, change or clear any optional field.",
@@ -116,9 +117,9 @@
             image_usage_required: "Select at least one image usage option.",
             image_usage_none_exclusive: "Choose unrestricted or no images on its own.",
             proactive_speaker_notes: "Speaker notes",
-            proactive_speaker_notes_desc: "On by default. The agent generates speaker notes without a separate request.",
+            proactive_speaker_notes_desc: "On by default for slide decks; static non-slide surfaces (print, cards, covers, standees) default off. Adjust freely for your channel.",
             proactive_custom_animations: "Custom animations",
-            proactive_custom_animations_desc: "On by default. The agent creates custom animations without a separate request; turn this off to stop proactive creation (existing sidecars and Strategist motion suggestions remain unaffected).",
+            proactive_custom_animations_desc: "On by default for slide decks and auto-running LED loops; static non-slide surfaces default off (existing sidecars and Strategist suggestions remain unaffected).",
             proactive_narration_audio: "Narration audio",
             proactive_narration_audio_desc: "Off by default. This raw choice does not rewrite the speaker-notes toggle; the Strategist resolves narration's effective notes dependency in the Design Spec.",
             font_heading: "Heading",
@@ -155,6 +156,7 @@
             page_title: "PPT Master · 設定の確認",
             canvas: "画面サイズ",
             custom_canvas: "サイズを指定",
+            canvas_invalid: "プリセットを選ぶか、幅 × 高さを各 96～5376 px の整数で入力してください。",
             primary_language: "資料の言語",
             reference_doc: "参考資料（任意）",
             reference_placeholder: "ローカルの Markdown、design_spec.md、ブランドガイドラインのパス。空欄は制限なし。",
@@ -242,7 +244,7 @@
             core_message: "コアメッセージ／意思決定の依頼／行動",
             placeholder_core_message: "ほかの内容が忘れられても、必ず残すべき主張・依頼・行動は何ですか？",
             delivery_context: "利用状況（主な使い方を明記）",
-            placeholder_delivery_context: "例：主な用途は発表者主導の20分の経営レビュー。副次的な用途は、会議後に共有する読者主導の承認資料。",
+            placeholder_delivery_context: "例：発表者主導の20分経営レビュー、または印刷配布資料・SNSスワイプカード・サムネイル頭図・遠距離展示パネルなど。",
             artifact_afterlife: "資料の利用後の扱い",
             placeholder_artifact_afterlife: "例：承認、レビュー、監査、保管、引き継ぎ、再利用。後で使う予定がなければ空欄で構いません。",
             stage1_current_value_hint: "任意の項目は変更したり空欄にしたりできます。",
@@ -261,9 +263,9 @@
             image_usage_required: "画像の使用方法を少なくとも1つ選択してください。",
             image_usage_none_exclusive: "制限なし、または画像なしは単独で選択してください。",
             proactive_speaker_notes: "発表者ノート",
-            proactive_speaker_notes_desc: "初期設定はオンです。別途依頼しなくても、エージェントが発表者ノートを生成します。",
+            proactive_speaker_notes_desc: "スライド資料では既定でオン、印刷・カード・カバー・スタンド等の静止媒体では既定でオフです。用途に応じて変更できます。",
             proactive_custom_animations: "カスタムアニメーション",
-            proactive_custom_animations_desc: "初期設定はオンです。別途依頼しなくてもエージェントがカスタムアニメーションを作成します。オフにすると自動作成を抑止します（既存の sidecar と Strategist の提案は維持されます）。",
+            proactive_custom_animations_desc: "スライド資料や自動再生LEDでは既定でオン、静止媒体では既定でオフです（既存の sidecar と Strategist の提案は維持されます）。",
             proactive_narration_audio: "ナレーション音声",
             proactive_narration_audio_desc: "初期設定はオフです。ここでの選択は発表者ノートの設定を書き換えません。ナレーションに実際に必要なノートの扱いは、Strategist が設計仕様の中で決定します。",
             font_heading: "見出し",
@@ -300,6 +302,7 @@
             page_title: "PPT Master · 制作偏好",
             canvas: "画布尺寸",
             custom_canvas: "自定义尺寸",
+            canvas_invalid: "请选择预设，或按“宽 × 高”输入整数像素，每边 96–5376。",
             primary_language: "内容主语言",
             reference_doc: "指定参考文档（可选）",
             reference_placeholder: "填写本地 Markdown、design_spec.md 或品牌规范文档路径，留空即不设限",
@@ -387,7 +390,7 @@
             core_message: "核心信息 / 决策请求 / 行动",
             placeholder_core_message: "即使其他内容都没被记住，哪些主张、请求或行动也必须传达到位？",
             delivery_context: "使用场景（明确主要模式）",
-            placeholder_delivery_context: "例如：主要为演讲者主导的 20 分钟管理层现场评审；次要为会后独立阅读的审批材料。",
+            placeholder_delivery_context: "例如：主讲 20 分钟管理层评审；或用于独立印刷阅读、手机滑动图集、平台裁切封面、3 米远距展架/大屏等。",
             artifact_afterlife: "演示后的成果用途",
             placeholder_artifact_afterlife: "例如：审批、评审、审计、留档、交接或复用；没有后续用途时可留空。",
             stage1_current_value_hint: "以下内容均可修改或清空，留空即不设限。",
@@ -406,9 +409,9 @@
             image_usage_required: "请至少选择一种图片使用方式。",
             image_usage_none_exclusive: "“不设限”和“无图”都只能单独选择。",
             proactive_speaker_notes: "演讲稿",
-            proactive_speaker_notes_desc: "默认开启。无需另行要求，Agent 也会生成演讲者备注。",
+            proactive_speaker_notes_desc: "演示文稿默认开启，印刷品、静态卡片、封面、展架等静态媒介默认关闭；可按需自由切换。",
             proactive_custom_animations: "自定义动画",
-            proactive_custom_animations_desc: "默认开启。无需另行要求，Agent 也会制作克制的自定义动画与 Morph；关闭后不主动新建自定义动画（已有 sidecar 与策略师动画建议仍会保留）。",
+            proactive_custom_animations_desc: "演示文稿与自动轮播大屏默认开启，印刷与静态卡片/封面/展架默认关闭（已有 sidecar 与策略师建议仍会保留）。",
             proactive_narration_audio: "旁白音频",
             proactive_narration_audio_desc: "默认关闭。这里保留原始选择，不改写演讲者备注开关；策略师会在设计规范中解析旁白所需的最终备注状态。",
             font_heading: "标题",
@@ -445,6 +448,7 @@
             page_title: "PPT Master · 製作偏好",
             canvas: "畫布尺寸",
             custom_canvas: "自訂尺寸",
+            canvas_invalid: "請選擇預設，或以「寬 × 高」輸入整數像素，每邊 96–5376。",
             primary_language: "內容主要語言",
             reference_doc: "指定參考文件（選填）",
             reference_placeholder: "輸入本機 Markdown、design_spec.md 或品牌規範文件路徑，留空即不設限",
@@ -532,7 +536,7 @@
             core_message: "核心資訊 / 決策請求 / 行動",
             placeholder_core_message: "即使其他內容都沒被記住，受眾至少要記得哪些主張、請求或行動？",
             delivery_context: "傳遞場景（明確主要模式）",
-            placeholder_delivery_context: "例如：主要為有主講的 20 分鐘管理階層現場評審；次要為會後獨立閱讀的簽核文件。",
+            placeholder_delivery_context: "例如：主講 20 分鐘管理階層評審；或用於獨立印刷閱讀、手機滑動圖集、平台裁切封面、3 公尺遠距展架/大螢幕等。",
             artifact_afterlife: "簡報後的成果用途",
             placeholder_artifact_afterlife: "例如：簽核、評審、稽核、留檔、交接或重複使用；沒有後續用途時可留空。",
             stage1_current_value_hint: "以下內容均可修改或清空，留空即不設限。",
@@ -551,9 +555,9 @@
             image_usage_required: "請至少選擇一種圖片使用方式。",
             image_usage_none_exclusive: "「不設限」與「無圖」都只能單獨選擇。",
             proactive_speaker_notes: "演講稿",
-            proactive_speaker_notes_desc: "預設開啟。無需另行要求，Agent 也會生成講者備忘稿。",
+            proactive_speaker_notes_desc: "簡報預設開啟，印刷品、靜態卡片、封面、展架等靜態媒介預設關閉；可依需求自由切換。",
             proactive_custom_animations: "自訂動畫",
-            proactive_custom_animations_desc: "預設開啟。無需另行要求，Agent 也會製作克制的自訂動畫與 Morph；關閉後不主動新建自訂動畫（已有 sidecar 與策略師動畫建議仍會保留）。",
+            proactive_custom_animations_desc: "簡報與自動輪播大螢幕預設開啟，印刷與靜態卡片/封面/展架預設關閉（已有 sidecar 與策略師建議仍會保留）。",
             proactive_narration_audio: "旁白音訊",
             proactive_narration_audio_desc: "預設關閉。這裡保留原始選擇，不改寫講者備忘稿開關；策略師會在設計規範中解析旁白所需的最終備忘稿狀態。",
             font_heading: "標題",
@@ -679,6 +683,7 @@
     var CAT = null;     // catalogs.json — finite option universe
     var REC = null;     // current recommendation stage
     var STATE = {};
+    var EDITING_CUSTOM_CANVAS = false;
     var VISUAL_FIELDS = ["mode", "visual_style", "color", "typography", "icons", "image_strategy"];
     var ACTIVE_DIRECTION = "unrestricted";
     var VISUAL_EDITS = new Set();
@@ -1506,11 +1511,30 @@
         "delivery_context", "artifact_afterlife", "content_divergence", "reference_doc"
     ];
 
+    function canvasPreset(id) {
+        return CAT.canvas.find(function (item) { return item.id === id; });
+    }
+
+    // Aliases take precedence over sizes, especially "16x10".
+    function normalizeCanvas(value) {
+        if (typeof value !== "string") return null;
+        var key = value.trim().toLowerCase();
+        var aliases = CAT.canvas_aliases || {};
+        if (Object.prototype.hasOwnProperty.call(aliases, key)) key = aliases[key];
+        if (!key || canvasPreset(key)) return key;
+        var size = /^([0-9]{2,4})[ \t]*[x×][ \t]*([0-9]{2,4})$/.exec(key);
+        if (!size) return null;
+        var width = Number(size[1]), height = Number(size[2]);
+        if (width < 96 || width > 5376 || height < 96 || height > 5376) return null;
+        return width + "x" + height;
+    }
+
     function initStage1State() {
         STATE.primary_language = recommendationLanguage();
         if (STATE.primary_language === "und") STATE.primary_language = "";
         var canvas = recValue("canvas");
-        STATE.canvas = canvas == null ? "ppt169" : canvas;
+        STATE.canvas = normalizeCanvas(canvas === undefined ? "ppt169" : canvas);
+        EDITING_CUSTOM_CANVAS = STATE.canvas !== "" && !canvasPreset(STATE.canvas);
         CONTRACT_FIELDS.forEach(function (key) {
             STATE[key] = (REC[key] && REC[key].value) || "";
         });
@@ -1524,28 +1548,60 @@
         var select = el("select", "text-input");
         select.name = "canvas";
         select.disabled = recommendationFieldLocked("canvas");
-        var options = [{id: "", label: unrestrictedLabel()}].concat(CAT.canvas,
-            [{id: "custom", label: t("custom_canvas")}]);
-        options.forEach(function (item) {
+        function addOption(parent, item) {
             var label = optionLabel(item) + (item.dim ? " · " + item.dim : "");
             var option = el("option", "", label);
             option.value = item.id;
-            select.appendChild(option);
+            parent.appendChild(option);
+        }
+        addOption(select, {id: "", label: unrestrictedLabel()});
+        var grouped = new Set();
+        (CAT.canvas_groups || []).forEach(function (group) {
+            var optgroup = el("optgroup");
+            optgroup.label = localized(group, "group");
+            group.ids.forEach(function (id) {
+                var item = canvasPreset(id);
+                if (!item) return;
+                addOption(optgroup, item);
+                grouped.add(id);
+            });
+            if (optgroup.children.length) select.appendChild(optgroup);
         });
-        select.value = options.some(function (item) {
-            return item.id === STATE.canvas;
-        }) ? STATE.canvas : "custom";
+        CAT.canvas.forEach(function (item) {
+            if (!grouped.has(item.id)) addOption(select, item);
+        });
+        addOption(select, {id: "custom", label: t("custom_canvas")});
+        select.value = EDITING_CUSTOM_CANVAS ? "custom" : STATE.canvas;
         field.appendChild(select);
+        var hint = el("span", "toggle-desc canvas-use");
+        hint.id = "canvas-use";
+        hint.setAttribute("aria-live", "polite");
+        select.setAttribute("aria-describedby", hint.id);
+        field.appendChild(hint);
+        var scale = el("span", "toggle-desc canvas-print-scale", localized(CAT.canvas_print_scale, "desc"));
+        field.appendChild(scale);
+        function updateHint() {
+            hint.textContent = localized(canvasPreset(select.value), "use");
+            hint.hidden = !hint.textContent;
+            scale.hidden = !CAT.canvas_print_scale || !CAT.canvas_print_scale.ids.includes(select.value);
+        }
+        updateHint();
         var custom = el("input", "text-input");
         custom.readOnly = select.disabled;
         custom.placeholder = "1280 × 720";
         custom.setAttribute("aria-label", t("custom_canvas"));
         custom.hidden = select.value !== "custom";
-        custom.value = custom.hidden ? "" : STATE.canvas;
-        custom.addEventListener("input", function () { STATE.canvas = custom.value; });
+        custom.value = custom.hidden ? "" : STATE.canvas || "";
+        custom.addEventListener("input", function () {
+            STATE.canvas = custom.value;
+            clearStatus();
+        });
         select.addEventListener("change", function () {
-            custom.hidden = select.value !== "custom";
+            EDITING_CUSTOM_CANVAS = select.value === "custom";
+            custom.hidden = !EDITING_CUSTOM_CANVAS;
             STATE.canvas = custom.hidden ? select.value : custom.value;
+            updateHint();
+            clearStatus();
             if (!custom.hidden) custom.focus();
         });
         field.appendChild(custom);
@@ -2204,20 +2260,20 @@
         return Math.round(raw);
     }
 
-    // Canvas dimensions (viewBox user units) parsed from a catalog `dim` like
-    // "1242×1660" or from a custom canvas string containing WxH; null if unknown.
+    // Resolve dimensions only for a registered preset or a validated custom size.
     function canvasDimensions(canvasVal) {
-        var dim = null;
-        (CAT.canvas || []).forEach(function (o) { if (o.id === canvasVal) dim = o.dim; });
-        var m = String(dim || canvasVal || "").match(/(\d{2,5})\s*[×xX*]\s*(\d{2,5})/);
+        var key = normalizeCanvas(canvasVal);
+        if (!key) return null;
+        var preset = canvasPreset(key);
+        var m = (preset ? preset.dim : key).match(/^(\d+)[×x](\d+)$/);
         return m ? { width: parseInt(m[1], 10), height: parseInt(m[2], 10) } : null;
     }
 
-    // PPT canvases (16:9 / 4:3) take the fixed per-reading-mode body px;
+    // PPT canvases (16:9 / 4:3 / 16:10) take the fixed per-reading-mode body px;
     // other canvases use the canvas-owned effective-span rule below.
     function isPptCanvas(canvasVal) {
-        var id = String(canvasVal || "").toLowerCase();
-        return id === "ppt169" || id === "ppt43";
+        var id = normalizeCanvas(canvasVal);
+        return id === "ppt169" || id === "ppt43" || id === "ppt1610";
     }
 
     // Mirror references/canvas-formats.md. Unrestricted uses the balanced
@@ -2741,6 +2797,7 @@
     // ---- staged submit + next-stage transitions -------------------------
     function stage1Payload() {
         var payload = Object.assign({}, STATE);
+        payload.canvas = normalizeCanvas(STATE.canvas);
         payload.reference_doc = payload.reference_doc.trim();
         payload.primary_language = payload.primary_language.trim();
         payload.stage = "stage1";
@@ -2881,6 +2938,7 @@
     function finalPayload() {
         syncOutlineMode();
         var payload = JSON.parse(JSON.stringify(STATE));
+        payload.canvas = normalizeCanvas(STATE.canvas);
         payload.stage = "final";
         payload.selection_sha256 = REC.selection_sha256;
         payload.custom_requirements = payload.custom_requirements.trim();
@@ -2917,7 +2975,7 @@
         var btn = document.getElementById("btn-confirm");
         if (btn.disabled || (STAGE === 1 && !templateSelectionValid())) return;
         var payload = STAGE === 1 ? stage1Payload() : finalPayload();
-        var message = STAGE === 2 && validationMessage(payload);
+        var message = payload.canvas === null ? "canvas_invalid" : STAGE === 2 && validationMessage(payload);
         if (message) {
             document.getElementById("confirm-status").textContent = t(message);
             return;
