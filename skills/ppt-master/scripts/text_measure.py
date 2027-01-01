@@ -18,6 +18,7 @@ import argparse
 import html
 import json
 import math
+import os
 import re
 import subprocess
 import sys
@@ -34,13 +35,19 @@ if str(_SCRIPTS_DIR) not in sys.path:
     sys.path.insert(0, str(_SCRIPTS_DIR))
 
 from console_encoding import configure_utf8_stdio, read_utf8_stdin  # noqa: E402
+from font_assets import fontconfig_env  # noqa: E402
+from font_resolver import face_has_real_weight, resolve_font_face  # noqa: E402
 from project_specs import parse_markdown_artifact, parse_spec_lock  # noqa: E402
 from svg_to_pptx.drawingml.elements import (  # noqa: E402
     _monospace_advance_em, estimate_single_line_text_frame_width,
 )
+from svg_to_pptx.drawingml.text_baseline import font_vertical_metrics  # noqa: E402
 from svg_to_pptx.drawingml.text_properties import parse_project_font_weight  # noqa: E402
 from svg_to_pptx.drawingml.utils import (  # noqa: E402
-    get_font_advances, is_cjk_char, parse_font_family, split_project_text_clusters,
+    get_font_advances,
+    is_cjk_char,
+    parse_font_family,
+    split_project_text_clusters,
 )
 
 
@@ -812,19 +819,32 @@ def _calibration_payload(
     }
 
 
-def _preview_face(target: str, weight: str, characters: set[str]) -> dict:
+def _preview_face(
+    target: str,
+    weight: str,
+    characters: set[str],
+    *,
+    env: dict[str, str] | None = None,
+) -> dict:
     """Check the matched face's own coverage before any glyph fallback."""
     pattern = target + (':weight=bold' if weight in _BOLD_WEIGHTS else '')
+    face = resolve_font_face(target)
+    expected = {target.casefold()}
+    if face.catalog_id and face.family != face.base_family:
+        # Fontconfig maps standalone named-weight families back to the base family.
+        expected.add(face.base_family.casefold())
     try:
+        kwargs = {'env': env} if env is not None else {}
         result = subprocess.run(
             ['fc-match', '-f', '%{family}\n%{charset}', '--', pattern],
             capture_output=True, check=True, timeout=3, encoding='utf-8',
+            **kwargs,
         )
         families, charset = result.stdout.split('\n', 1)
         if not families or not charset.strip():
             raise ValueError('incomplete fc-match output')
         aliases = families.split(',')
-        matched = next((f for f in aliases if f.casefold() == target.casefold()), None)
+        matched = next((f for f in aliases if f.casefold() in expected), None)
         missing = set(characters)
         for item in charset.split():
             if not missing:
@@ -860,29 +880,42 @@ def _digit_diagnostics(family: str, weight: str, target: str) -> dict:
 
 
 def _font_diagnostics(roles: dict, samples: list[str]) -> list[dict]:
-    """Report local preview and target digit metrics independently of layout."""
+    """Report local preview separately from deterministic target metrics."""
     characters = {ch for sample in samples for ch in sample if ch.isprintable() and not ch.isspace()}
     east_asian = {ch for ch in characters if is_cjk_char(ch)}
     previews = {}
     diagnostics = []
-    for name, row in roles.items():
-        family, weight = row['family'], row.get('weight', 'normal')
-        fonts = parse_font_family(family, row.get('language'))
-        samples_by_slot = {'latin': characters}
-        if row.get('slots'):
-            # Quick verification records painted slots without persisting slide text.
-            samples_by_slot = {slot: set() for slot in row['slots']}
-        elif east_asian and fonts['ea'] != fonts['latin']:
-            samples_by_slot = {'latin': characters - east_asian, 'ea': east_asian}
-        for slot, chars in samples_by_slot.items():
-            target = fonts[slot]
-            key = target, weight, frozenset(chars)
-            if key not in previews:
-                previews[key] = _preview_face(target, weight, chars)
-            info = dict(role=name, slot=slot, target=target, weight=weight, **previews[key])
-            if slot == 'latin':
-                info.update(_digit_diagnostics(family, weight, target))
-            diagnostics.append(info)
+    with fontconfig_env() as env:
+        fc_env = env if env.get('FONTCONFIG_FILE') != os.environ.get('FONTCONFIG_FILE') else None
+        for name, row in roles.items():
+            family, weight = row['family'], row.get('weight', 'normal')
+            fonts = parse_font_family(family, row.get('language'))
+            samples_by_slot = {'latin': characters}
+            if row.get('slots'):
+                # Quick verification records painted slots without persisting slide text.
+                samples_by_slot = {slot: set() for slot in row['slots']}
+            elif east_asian and fonts['ea'] != fonts['latin']:
+                samples_by_slot = {'latin': characters - east_asian, 'ea': east_asian}
+            for slot, chars in samples_by_slot.items():
+                target = fonts[slot]
+                key = target, weight, frozenset(chars)
+                if key not in previews:
+                    previews[key] = _preview_face(target, weight, chars, env=fc_env)
+                info = dict(role=name, slot=slot, target=target, weight=weight, **previews[key])
+                face = resolve_font_face(target)
+                if face.catalog_id:
+                    info['availability'] = face.availability
+                    info['real_bold'] = face_has_real_weight(face, 700)
+                metrics = font_vertical_metrics(target, weight)
+                if metrics:
+                    info['vertical_metrics'] = {
+                        'units_per_em': metrics['units_per_em'],
+                        'ascent': metrics['hhea'][0], 'descent': metrics['hhea'][1],
+                        'win_ascent': metrics['win'][0], 'win_descent': metrics['win'][1],
+                    }
+                if slot == 'latin':
+                    info.update(_digit_diagnostics(family, weight, target))
+                diagnostics.append(info)
     return diagnostics
 
 
@@ -892,6 +925,10 @@ def _format_font_diagnostic(info: dict) -> str:
         f"[FONT] {info['role']} {info['slot']} ({info['weight']})",
         f"target={info['target']}", f"fc-match preview={preview}",
     ]
+    if 'availability' in info:
+        parts.append(f"availability={info['availability']}")
+        if info['weight'] in _BOLD_WEIGHTS and not info['real_bold']:
+            parts.append('no cataloged 700 face')
     if info['substituted']:
         parts.append('WARNING: local font substitution')
     if info['missing_glyphs']:

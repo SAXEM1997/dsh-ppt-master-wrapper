@@ -1531,14 +1531,68 @@ Behavior:
   builder publishes the PPTX and are reported as `enforced-at-build`, not as repeated
   postflight checks.
 - `font_portability` warns when a complete font stack has no concrete family or when
-  the converter resolves its Latin / East Asian role to a typeface that normally
-  requires a custom installation. A recommended stack such as
+  the converter resolves its Latin / East Asian role to a platform-only or unknown
+  typeface that normally requires a custom installation. A recommended stack such as
   `"Microsoft YaHei", Arial, sans-serif` does not warn merely because it ends with a
   generic fallback. Face resolution writes one face per script: the first named
   Latin face fills `latin`, the first named CJK face fills `ea` (and `latin` when
   no Latin face is named), and a generic family fills `latin` only when it
-  precedes every named face. Fonts are never embedded; a missing face substitutes
-  on the viewer's machine.
+  precedes every named face. Curated OFL-1.1 TrueType faces (`scripts/font_catalog.json`)
+  and Office 365 cloud faces export verbatim without silent fallback downgrades.
+- Curated fonts and PowerPoint EOT embedding
+  - **Recommended setup.** Run both commands from the repository root.
+
+    ```bash
+    pip install -r requirements.txt
+    python3 skills/ppt-master/scripts/font_assets.py install
+    ```
+
+    This installs 18 curated OFL-1.1 open-source families (23 TTFs, including
+    3 true italics) for the current user without admin rights. The full fonts
+    allow a 1:1 font match across raw SVGs, Live Preview, PowerPoint, WPS and
+    Keynote, including new characters typed beyond the embedded subset.
+    PPTX export still embeds lightweight EOT v2.1 subsets by default if you
+    skip local installation.
+  - **Selection and offline use.** `font_assets.py install` and `sync --install`
+    download missing sources before installation. Plain `sync` only populates
+    the cache. All three commands and `uninstall` accept `--font NAME [NAME ...]`.
+    Omit it for the full catalog, use `--font inter "Swei Gothic CJK SC"` for
+    both families including separate italic and bold sources, or select a
+    specific variant such as `--font inter-italic`. For offline use, pass
+    `--no-download` to `install` or `sync`, pass `--no-font-download` to
+    `svg_to_pptx.py`, or set `PPT_MASTER_FONT_OFFLINE=1`.
+  - **User destinations.** macOS uses `~/Library/Fonts/ppt-master/`. Linux uses
+    `$XDG_DATA_HOME/fonts/ppt-master/` (default `~/.local/share/fonts/ppt-master/`)
+    and refreshes Fontconfig when available. Windows uses
+    `%LOCALAPPDATA%\Microsoft\Windows\Fonts` and registers each file under HKCU.
+    Use `--dest-dir DIR` for a custom directory. Reopen running apps if needed.
+  - **Removal.** Run `python3 skills/ppt-master/scripts/font_assets.py uninstall`
+    with the same cache and destination overrides. It removes only copies tracked
+    in the cache's `.installed-manifest.json` that still match the catalog SHA-256.
+    Pre-existing files, modified fonts and cached sources are preserved. Keep the
+    manifest until removal. Install and uninstall print one tab-separated row
+    per source with its ID, status (`installed`, `up-to-date`, `unavailable`,
+    `removed` or `skipped`) and destination path.
+  - **External cache.** `font_assets.py list` and `verify` inspect
+    `~/.cache/ppt-master/fonts/` without downloading. Override it with
+    `PPT_MASTER_FONT_CACHE_DIR` or `--cache-dir DIR` outside Git. Downloads
+    verify size and SHA-256 for both the release ZIP (when present) and the TTF.
+    Only the named member is read. Atomic installation requires TrueType
+    `glyf` outlines and `OS/2.fsType` of 0 (installable) or 8 (editable).
+  - Embedding CLI: `svg_to_pptx.py --font-embed {subset,editable,full,none}`
+    (default `subset`) embeds only curated OFL-1.1 faces actually rendered by the
+    deck as uncompressed W3C EOT v2.1 `ppt/fonts/fontN.fntdata` parts (subsetting
+    before instantiating variable fonts, preserving roundtrip source font parts,
+    and placing `<p:embeddedFontLst>` between `<p:notesSz>` and `<p:defaultTextStyle>`).
+    Pure Office-safe/system decks incur zero embedding overhead; missing `fontTools`
+    or offline cache misses degrade with a non-blocking warning. `--draft` and
+    `--publish-draft` bind both `--font-embed` and the embedded-font fingerprint,
+    and `pptx_delivery_check.py` validates EOT headers, relationships, and XML order.
+  - Preview mounting: `pptx_preview.py` and `visual_review.py` mount the external
+    cache via a temporary `FONTCONFIG_FILE` overlay (mapping standalone `Medium`
+    families back to variable faces); `svg_editor/server.py` serves verified cached
+    OFL files read-only at `/fonts/<filename>` for browser preview without modifying
+    saved SVGs.
 - Multiline text export modes:
   - Default: one editable frame retains authored breaks and disables PowerPoint wrapping. An ordinary generated frame uses PowerPoint's native resize-shape-to-fit-text behavior, so deleting a retained break expands the frame instead of leaving text outside it; imported exact frames and structured multiline placeholder carriers retain fixed-size behavior.
   - `--reflow-text`: eligible same-size lines become flowing prose that PowerPoint may rewrap; a font-size change, list marker, or accepted larger gap remains a paragraph boundary. Legacy `--merge-paragraphs` aliases this mode.
@@ -1851,9 +1905,10 @@ Garamond for bundled per-glyph advance measurements from
 `svg_to_pptx/drawingml/font_advances.json` in regular, bold, italic, and
 bold-italic styles; Tahoma and Segoe UI carry regular and bold only (Segoe UI is
 measured from Selawik, Microsoft's OFL metric-compatible replacement).
-Arial Black uses one measured upright face for regular and bold. Expect a
-missing style or another family to keep the class-average estimate, with the
-existing fixed advances for monospaced faces.
+Arial Black uses one measured upright face for regular and bold. Curated
+families use measured `hmtx` advances for available weights and dedicated
+italic faces. Synthesized italics reuse the corresponding upright advances.
+Missing measurements fall back to class estimates or fixed monospace widths.
 
 - `measure` prints one `width<TAB>text` line per input, or a JSON array with
   `--json`.

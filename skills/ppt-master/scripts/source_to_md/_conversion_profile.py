@@ -22,6 +22,8 @@ import sys
 from pathlib import Path
 from typing import Any
 
+from _text_encoding import read_json_text
+
 
 IMAGE_MANIFEST_NAME = "image_manifest.json"
 PROFILE_SCHEMA = "ppt-master.source_to_md.profile.v1"
@@ -66,6 +68,25 @@ def _count_tables(lines: list[str]) -> int:
     return count
 
 
+def _count_references(text: str, opener: re.Pattern[str]) -> int:
+    """Count inline references without retrying the same label or target suffix."""
+    count = pos = 0
+    while match := opener.search(text, pos):
+        label_end = text.find("]", match.end())
+        if label_end < 0:
+            break
+        pos = label_end + 1
+        if not text.startswith("(", pos):
+            continue
+        target_end = text.find(")", pos + 1)
+        if target_end < 0:
+            break
+        if target_end > pos + 1:
+            count += 1
+        pos = target_end + 1
+    return count
+
+
 def markdown_stats(markdown_path: Path) -> dict[str, int]:
     """Return low-cost Markdown structure counts for inspection/debugging."""
     if not markdown_path.is_file():
@@ -85,15 +106,15 @@ def markdown_stats(markdown_path: Path) -> dict[str, int]:
         "char_count": len(text),
         "heading_count": sum(1 for line in lines if re.match(r"^#{1,6}\s+", line)),
         "table_count": _count_tables(lines),
-        "image_ref_count": len(re.findall(r"!\[[^\]]*\]\([^)]+\)", text)),
-        "link_count": len(re.findall(r"(?<!!)\[[^\]]+\]\([^)]+\)", text)),
+        "image_ref_count": _count_references(text, re.compile(r"!\[")),
+        "link_count": _count_references(text, re.compile(r"(?<!!)\[(?!\])")),
     }
 
 
 def _read_json(path: Path) -> Any:
     try:
-        return json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError):
+        return json.loads(read_json_text(path))
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError):
         return None
 
 

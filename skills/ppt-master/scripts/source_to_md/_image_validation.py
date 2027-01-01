@@ -17,12 +17,35 @@ import re
 from urllib.parse import urlsplit, urlunsplit
 from xml.etree import ElementTree as ET
 
+from _text_encoding import bom_encoding, normalized_charset
+from svg_xml import _XML_ENCODING_RE, is_svg_element
+
 MAX_IMAGE_BYTES = 50 * 1024 * 1024  # 50 MiB per downloaded source image
+
+# Preserve source-only formats in Markdown without staging them for native export.
+BITMAP_IMAGE_SUFFIXES = {".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp", ".tiff", ".tif"}
+OFFICE_VECTOR_EXTENSIONS = {".emf", ".wmf"}
+NATIVE_IMAGE_SUFFIXES = BITMAP_IMAGE_SUFFIXES | OFFICE_VECTOR_EXTENSIONS | {".svg"}
+SOURCE_IMAGE_SUFFIXES = NATIVE_IMAGE_SUFFIXES | {".ico", ".avif", ".heic", ".heif"}
 
 _XML_PROLOG_RE = re.compile(
     r"^(?:\s+|<\?[^?]*\?>|<!--.*?-->|<!DOCTYPE\b[^>]*>)+",
     re.IGNORECASE | re.DOTALL,
 )
+
+
+def image_manifest_format(suffix: str) -> dict[str, str | bool]:
+    """Describe the format actually saved, including any intake conversion."""
+    ext = suffix.lower()
+    if ext in OFFICE_VECTOR_EXTENSIONS:
+        kind = "office_vector"
+    else:
+        kind = "vector" if ext == ".svg" else "bitmap"
+    return {
+        "asset_kind": kind,
+        "svg_renderable": ext in BITMAP_IMAGE_SUFFIXES or ext == ".svg",
+        "pptx_native_supported": ext in NATIVE_IMAGE_SUFFIXES,
+    }
 
 
 def sanitize_url_for_log(url: str) -> str:
@@ -94,23 +117,26 @@ def read_bounded_response(response: object, *, max_bytes: int = MAX_IMAGE_BYTES)
 
 def _detect_svg(body: bytes) -> bool:
     """Return True when body is a well-formed, entity-free SVG document."""
-    raw = body[3:] if body.startswith(b"\xef\xbb\xbf") else body
+    encoding = bom_encoding(body) or "utf-8"
     try:
-        text = raw.decode("utf-8")
+        text = body.decode(encoding)
     except UnicodeDecodeError:
         return False
-    stripped = _XML_PROLOG_RE.sub("", text).lstrip()
-    if not re.match(r"^<svg(?:\s|>|/)", stripped, re.IGNORECASE):
+    # Reject embedded NULs so byte-level XML autodetection cannot bypass the entity check.
+    if "\x00" in text or re.search(r"<!ENTITY", text, re.IGNORECASE):
         return False
-    prolog = text[: len(text) - len(stripped)]
-    if "<!entity" in prolog.lower():
-        return False
+    # Expat cannot read raw UTF-32 and ignores declarations on Unicode input.
+    # Check the declaration against the BOM before passing decoded text.
+    wide = encoding in ("utf-16", "utf-32")
+    if wide and (declaration := _XML_ENCODING_RE.match(text)):
+        endian = "-le" if body.startswith(b"\xff\xfe") else "-be"
+        if normalized_charset(declaration[1], html=False) not in (encoding, encoding + endian):
+            return False
     try:
-        root = ET.fromstring(raw)
-    except ET.ParseError:
+        root = ET.fromstring(text if wide else body)
+    except (ET.ParseError, LookupError, ValueError):
         return False
-    local = root.tag.rsplit("}", 1)[-1].lower()
-    return local == "svg"
+    return is_svg_element(root, "svg")
 
 
 def detect_image_format(
