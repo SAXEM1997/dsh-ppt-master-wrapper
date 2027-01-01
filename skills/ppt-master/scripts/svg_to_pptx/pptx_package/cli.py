@@ -39,8 +39,10 @@ from language_tags import (  # noqa: E402
     normalize_language_tag,
 )
 from pptx_embedded_fonts import (  # noqa: E402
+    FONT_EMBED_MODES,
     EmbeddedFontBundle,
     EmbeddedFontError,
+    embedded_font_summary,
     load_embedded_font_bundle,
 )
 from pptx_ooxml.ooxml import (  # noqa: E402
@@ -82,7 +84,9 @@ from pptx_workspace import (  # noqa: E402
 )
 from project_management.spec_blocks import outline_mode  # noqa: E402
 from project_utils import normalize_canvas_format  # noqa: E402
+from resource_paths import is_data_uri  # noqa: E402
 from slide_roster import discover_slide_svgs  # noqa: E402
+from svg_xml import parse_svg_source, read_svg_root  # noqa: E402
 
 configure_utf8_stdio()
 
@@ -1294,12 +1298,19 @@ def _package_part_counts(pptx_path: Path | io.BytesIO) -> dict[str, object]:
     referenced_chart_parts: dict[str, tuple[str, ET.Element]] = {}
     referenced_notes: set[str] = set()
     referenced_workbooks: set[str] = set()
+    embedded = {}
     with zipfile.ZipFile(pptx_path) as archive:
         bad_member = archive.testzip()
         names = archive.namelist()
         name_set = set(names)
         slide_refs = parse_slide_refs(archive) if bad_member is None else {}
         if bad_member is None:
+            fonts = {
+                name: (archive.getinfo(name).file_size, hashlib.sha256(archive.read(name)).hexdigest())
+                for name in names if name.lower().endswith(".fntdata")
+            }
+            if fonts:
+                embedded = embedded_font_summary(ET.fromstring(archive.read("ppt/presentation.xml")), fonts)
             for ref in slide_refs.values():
                 name = ref.part_name
                 try:
@@ -1363,6 +1374,7 @@ def _package_part_counts(pptx_path: Path | io.BytesIO) -> dict[str, object]:
         'charts': chart_count,
         'tables': table_count,
         'workbooks': len(referenced_workbooks),
+        **({'embedded_fonts': embedded} if embedded else {}),
     }
 
 
@@ -1379,9 +1391,8 @@ def _source_resource_audit(svg_files: list[Path]) -> dict[str, object]:
     external_images: list[dict[str, str]] = []
     for svg_path in svg_files:
         try:
-            content = svg_path.read_text(encoding='utf-8')
-            root = ET.fromstring(content)
-        except (OSError, ET.ParseError):
+            root, content = parse_svg_source(svg_path.read_bytes())
+        except (OSError, ET.ParseError, LookupError, ValueError):
             continue
         for token in sorted(set(placeholder_re.findall(content))):
             placeholders.append({'file': svg_path.name, 'token': token})
@@ -1403,7 +1414,7 @@ def _source_resource_audit(svg_files: list[Path]) -> dict[str, object]:
                 or element.get('{http://www.w3.org/1999/xlink}href')
                 or ''
             ).strip()
-            if href.startswith('data:'):
+            if is_data_uri(href):
                 image_counts['data_uri'] += 1
             elif re.match(r'^[a-z][a-z0-9+.-]*://', href, re.IGNORECASE):
                 image_counts['external'] += 1
@@ -1604,6 +1615,8 @@ def _write_postflight_report(
     native_expectations: list[dict] | None = None,
     require_canonical: bool = False,
     draft: bool = False,
+    font_embed: str = "subset",
+    font_warnings: tuple[str, ...] = (),
 ) -> _PostflightReceipt:
     """Write the unified package/resource audit for a successful PPTX."""
     try:
@@ -1648,6 +1661,10 @@ def _write_postflight_report(
     external_image_count = source_audit['images']['external']
     generic_only_font_stacks = source_audit['fonts']['generic_only_stacks']
     unsafe_font_faces = source_audit['fonts']['unsafe_exported_faces']
+    embedded = package.get("embedded_fonts", {})
+    if embedded:
+        portable = {name.casefold() for name in embedded["families"]}
+        unsafe_font_faces[:] = [item for item in unsafe_font_faces if item["typeface"].casefold() not in portable]
     dangerous_normalization_count = (
         _conversion_trace_dangerous_normalization_count(
             conversion_trace_path
@@ -1660,6 +1677,7 @@ def _write_postflight_report(
         and not external_image_count
         and not generic_only_font_stacks
         and not unsafe_font_faces
+        and not font_warnings
         and not introduced_warning_count
         and quality_gate == 'passed'
         and not dangerous_nonconforming_export
@@ -1685,6 +1703,7 @@ def _write_postflight_report(
             'authoring_roundtrip': authoring_roundtrip,
         },
         'package': package,
+        'build_options': {'font_embed': font_embed},
         'native_expectations': native_expectations or [],
         'checks': {
             'zip_integrity': 'passed',
@@ -1720,7 +1739,7 @@ def _write_postflight_report(
             ),
             'font_portability': (
                 'passed'
-                if not generic_only_font_stacks and not unsafe_font_faces
+                if not generic_only_font_stacks and not unsafe_font_faces and not font_warnings
                 else 'warning'
             ),
         },
@@ -1752,6 +1771,7 @@ def _write_postflight_report(
         dangerous_nonconforming_export=dangerous_nonconforming_export,
         dangerous_normalization_count=dangerous_normalization_count,
     )
+    warnings += tuple(f"font_embedding={message}" for message in font_warnings)
     report['warning_summaries'] = list(warnings)
     if draft:
         write_atomic_json(report_path, report, indent=2)
@@ -1898,19 +1918,15 @@ def _svg_root_language(project_path: Path) -> str | None:
     pages = discover_slide_svgs(project_path / 'svg_output')
     for page in pages[:1]:
         try:
-            with open(str(page), 'rb') as page_file:
-                for _event, elem in ET.iterparse(page_file, events=('start',)):
-                    value = elem.get('lang') or elem.get(_XML_LANG_ATTR)
-                    if isinstance(value, str) and value.strip():
-                        try:
-                            return normalize_language_tag(value)
-                        except LanguageTagError as exc:
-                            raise LanguageTagError(
-                                f'{page.name} root lang is invalid: {exc}'
-                            ) from exc
-                    return None
+            elem = read_svg_root(page)
         except ET.ParseError:
             return None
+        value = elem.get('lang') or elem.get(_XML_LANG_ATTR)
+        if value and value.strip():
+            try:
+                return normalize_language_tag(value)
+            except LanguageTagError as exc:
+                raise LanguageTagError(f'{page.name} root lang is invalid: {exc}') from exc
     return None
 
 
@@ -1979,7 +1995,7 @@ def _native_object_fallbacks(svg_files: list[Path]) -> list[tuple[str, str, str]
     fallbacks: list[tuple[str, str, str]] = []
     for svg_path in svg_files:
         try:
-            root = ET.parse(svg_path).getroot()
+            root = read_svg_root(svg_path)
         except (OSError, ET.ParseError):
             continue
         for elem in root.iter():
@@ -1999,7 +2015,7 @@ def _native_object_preflight_findings(
     projection_findings: list[tuple[str, str, str]] = []
     for svg_path in svg_files:
         try:
-            root = ET.parse(svg_path).getroot()
+            root = read_svg_root(svg_path)
         except (OSError, ET.ParseError):
             continue
         parent_map = {
@@ -2047,7 +2063,7 @@ def _native_marker_status(
     blocked: list[tuple[str, str, str]] = []
     for svg_path in svg_files:
         try:
-            root = ET.parse(svg_path).getroot()
+            root = read_svg_root(svg_path)
         except (OSError, ET.ParseError) as exc:
             if native_objects:
                 blocked.append((svg_path.name, '<svg>', f'cannot inspect markers: {exc}'))
@@ -2072,7 +2088,7 @@ def _reconstruction_only_graphics(
     diagnostics: list[tuple[str, str, bool]] = []
     for svg_path in svg_files:
         try:
-            root = ET.parse(svg_path).getroot()
+            root = read_svg_root(svg_path)
         except (OSError, ET.ParseError):
             continue
         for elem in root.iter():
@@ -2255,6 +2271,10 @@ Recorded narration:
 
     parser.add_argument('project_path', type=str, help='Project directory path')
     parser.add_argument('-o', '--output', type=str, default=None, help='Output file path')
+    parser.add_argument('--font-embed', choices=FONT_EMBED_MODES, default='subset',
+                        help='Embed curated OFL faces (default: subset). Match this mode when publishing a draft.')
+    parser.add_argument('--no-font-download', action='store_true',
+                        help='Only use verified cached fonts. Missing faces produce a warning.')
     parser.add_argument('--draft', action='store_true',
                         help='Stage draft.pptx and its report under validation/preview/ without a backup.')
     parser.add_argument('--publish-draft', action='store_true',
@@ -2428,6 +2448,7 @@ Recorded narration:
         try:
             export_artifacts.publish_draft(
                 project, _project_name(project), now=datetime.now(), also_pdf=args.also_pdf,
+                font_embed=args.font_embed,
             )
         except (OSError, ValueError) as exc:
             print(f"Error: cannot publish draft: {exc}", file=sys.stderr)
@@ -2796,6 +2817,7 @@ Recorded narration:
                 project_path, project_name=project_name, svg_dir=native_source_dir,
                 diagnostic_source=diagnostic_source, include_notes=not args.no_notes,
                 animation_config=effective_animation_config,
+                font_embed=args.font_embed,
             )
         except (OSError, ValueError) as exc:
             print(f"Error: cannot prepare draft: {exc}", file=sys.stderr)
@@ -3915,6 +3937,7 @@ Recorded narration:
             structure_name = metadata_title
 
     native_expectations: list[dict] = []
+    font_warnings: list[str] = []
     shared_kwargs = dict(
         canvas_format=canvas_format,
         expected_viewbox=expected_viewbox,
@@ -3963,6 +3986,9 @@ Recorded narration:
         source_theme_xml=source_theme_xml,
         source_theme_xml_by_master=source_theme_xml_by_master,
         source_embedded_fonts=source_embedded_fonts,
+        font_embed=args.font_embed,
+        allow_font_download=not args.no_font_download,
+        font_warnings=font_warnings,
         primary_language=primary_language,
         dangerous_nonconforming_export=(
             compatibility_export
@@ -4030,6 +4056,8 @@ Recorded narration:
                 native_expectations=native_expectations,
                 require_canonical=release_quality_gate,
                 draft=args.draft,
+                font_embed=args.font_embed,
+                font_warnings=tuple(font_warnings),
             )
         except PptxPostflightValidationError as exc:
             print(

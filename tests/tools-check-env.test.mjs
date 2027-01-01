@@ -386,6 +386,7 @@ test('mapDistToImport: 映射表命中（大小写不敏感）', () => {
   assert.equal(mapDistToImport('XlsxWriter'), 'xlsxwriter');
   assert.equal(mapDistToImport('google-genai'), 'google.genai');
   assert.equal(mapDistToImport('edge-tts'), 'edge_tts');
+  assert.equal(mapDistToImport('fonttools'), 'fontTools');
 });
 
 test('mapDistToImport: vendor requirements 缺失的 10 项补齐（dist 名=import 名，逐项核实）', () => {
@@ -417,14 +418,17 @@ test('mapDistToImport: vendor requirements 缺失的 10 项补齐（dist 名=imp
   }
 });
 
-/** vendor 真实 requirements.txt 的 19 个发行版（fixture 化，勿依赖 vendor 树本体）。
- *  v7.0.0 起 `google-genai` 按 Python 版本标记拆成两行，`parseRequirements` 按发行版去重。 */
+/** vendor 真实 requirements.txt 的 20 个发行版（fixture 化，勿依赖 vendor 树本体）。
+ *  v7.0.0 起 `google-genai`、v8.6.0 起 `fonttools` 按 Python 版本标记拆成两行，
+ *  `parseRequirements` 按发行版去重。 */
 const VENDOR_REQUIREMENTS_TEXT = [
   'PyYAML>=6.0',
   'python-pptx>=0.6.21',
   'XlsxWriter>=3.0.0',
   'skia-pathops>=0.9.2',
   'uharfbuzz>=0.50.0',
+  'fonttools>=4.66.0; python_version >= "3.11"',
+  'fonttools>=4.61.1,<4.66; python_version < "3.11"',
   'edge-tts>=7.2.8',
   'PyMuPDF>=1.23.0',
   'mammoth>=1.6.0',
@@ -442,14 +446,14 @@ const VENDOR_REQUIREMENTS_TEXT = [
   'flask>=3.0.0',
 ].join('\n');
 
-test('mapDistToImport: 覆盖度回归——vendor 真实 requirements.txt 19 项逐项非 UNKNOWN（19/19）', () => {
+test('mapDistToImport: 覆盖度回归——vendor 真实 requirements.txt 20 项逐项非 UNKNOWN（20/20）', () => {
   assert.equal(
     VENDOR_REQUIREMENTS_TEXT.split('\n').length,
-    20,
-    'fixture 含 20 行依赖声明（google-genai 两行版本标记）',
+    22,
+    'fixture 含 22 行依赖声明（google-genai 与 fonttools 各两行版本标记）',
   );
   const dists = parseRequirements(VENDOR_REQUIREMENTS_TEXT);
-  assert.equal(dists.length, 19, '按发行版去重后恰为 vendor 的 19 项');
+  assert.equal(dists.length, 20, '按发行版去重后恰为 vendor 的 20 项');
   for (const dist of dists) {
     assert.notEqual(
       mapDistToImport(dist),
@@ -487,6 +491,7 @@ test('mapDistToImport: 原型键防护不回归合法键', () => {
   assert.equal(mapDistToImport('pyyaml'), 'yaml');
   assert.equal(mapDistToImport('python-pptx'), 'pptx');
   assert.equal(mapDistToImport('edge-tts'), 'edge_tts');
+  assert.equal(mapDistToImport('fonttools'), 'fontTools');
 });
 
 // ─── 纯函数：parseRequirements ───────────────────────────────────
